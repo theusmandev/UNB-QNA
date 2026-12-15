@@ -1,6 +1,7 @@
-import { Route, Routes, useLocation } from 'react-router-dom'
+import { Route, Routes } from 'react-router-dom'
 import Home from './pages/Home'
 import PublicResponsePage from './pages/PublicResponsePage'
+import GroupThreadPage from './pages/GroupThreadPage'
 import AdminLogin from './pages/AdminLogin'
 import AdminPanel from './pages/AdminPanel'
 import ProtectedRoute from './components/ProtectedRoute'
@@ -45,6 +46,14 @@ export default function App() {
           element={
             <MaintenanceGate>
               <PublicResponsePage />
+            </MaintenanceGate>
+          } 
+        />
+        <Route 
+          path="/g/:slug" 
+          element={
+            <MaintenanceGate>
+              <GroupThreadPage />
             </MaintenanceGate>
           } 
         />

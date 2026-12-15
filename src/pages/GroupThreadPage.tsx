@@ -1,0 +1,953 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { supabase } from '../lib/supabase'
+import { isRtlFirst, isUrdu } from '../lib/isUrdu'
+import { formatSimpleDate } from '../lib/date'
+import { markGroupSeen } from '../lib/groupStorage'
+import { useCommunityProfile } from '../hooks/useCommunityProfile'
+import Header from '../components/Header'
+import GroupMessageBubble from '../components/GroupMessageBubble'
+import GroupNicknameModal from '../components/GroupNicknameModal'
+import type { CommunityProfile, GroupMessage, GroupThread } from '../types'
+
+const PAGE_SIZE = 40
+const MESSAGE_SELECT = 'id, thread_id, user_id, reply_to_id, has_reply_parent, body, is_admin_post, created_at'
+const PROFILE_SELECT = 'user_id, nickname, avatar_color, is_banned, muted_until, created_at'
+
+function formatSlowMode(seconds: number): string {
+  if (seconds < 60) return `${seconds}s slow mode`
+  const mins = Math.floor(seconds / 60)
+  const rem = seconds % 60
+  return rem === 0 ? `${mins}m slow mode` : `${mins}m ${rem}s slow mode`
+}
+
+function formatMuteUntil(iso: string | null): string {
+  if (!iso) return ''
+  try {
+    const d = new Date(iso)
+    return `${formatSimpleDate(iso)}, ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+  } catch {
+    return ''
+  }
+}
+
+function getDayKey(iso: string): string {
+  try {
+    return new Date(iso).toDateString()
+  } catch {
+    return ''
+  }
+}
+
+export default function GroupThreadPage() {
+  const { slug = '' } = useParams()
+  const {
+    user,
+    isAdmin,
+    authLoading,
+    profile,
+    profileLoading,
+    isBanned,
+    isMuted,
+    mutedUntil,
+    webViewWarning,
+    setWebViewWarning,
+    oauthError,
+    signInWithGoogle,
+    createProfile,
+    refreshProfile,
+    signOut,
+  } = useCommunityProfile()
+
+  const [thread, setThread] = useState<GroupThread | null | undefined>(undefined)
+  const [messages, setMessages] = useState<GroupMessage[]>([])
+  const messagesRef = useRef<GroupMessage[]>([])
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+
+  useEffect(() => {
+    messagesRef.current = messages
+  }, [messages])
+
+  const [profilesById, setProfilesById] = useState<Record<string, CommunityProfile>>({})
+  const profilesRef = useRef<Record<string, CommunityProfile>>({})
+
+  const [quotedParentsById, setQuotedParentsById] = useState<Record<string, GroupMessage>>({})
+  const quotedParentsRef = useRef<Record<string, GroupMessage>>({})
+
+  const [showNicknameModal, setShowNicknameModal] = useState(false)
+  const autoOpenedNicknameRef = useRef(false)
+  const [showProfileMenu, setShowProfileMenu] = useState(false)
+
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [replyTo, setReplyTo] = useState<GroupMessage | null>(null)
+  const [cooldownSeconds, setCooldownSeconds] = useState(0)
+  const [copiedLink, setCopiedLink] = useState(false)
+
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [isNearBottom, setIsNearBottom] = useState(true)
+  const isNearBottomRef = useRef(true)
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null)
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null)
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
+
+  const pendingScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
+  const pendingInitialScrollRef = useRef(false)
+  const pendingBottomScrollRef = useRef(false)
+
+  // Keep user's own profile in cache so their own messages show nickname immediately
+  useEffect(() => {
+    if (profile) {
+      profilesRef.current = { ...profilesRef.current, [profile.user_id]: profile }
+      setProfilesById((prev) => ({ ...prev, [profile.user_id]: profile }))
+    }
+  }, [profile])
+
+  // Auto-open one-time nickname modal right after Google OAuth sign-in if user has no profile yet
+  useEffect(() => {
+    if (!authLoading && user && !profileLoading && !profile && !autoOpenedNicknameRef.current) {
+      autoOpenedNicknameRef.current = true
+      setShowNicknameModal(true)
+    }
+    if (!user) {
+      autoOpenedNicknameRef.current = false
+      setShowNicknameModal(false)
+    }
+  }, [authLoading, user, profileLoading, profile])
+
+  // Slow-mode countdown ticker
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return
+    const timer = setInterval(() => {
+      setCooldownSeconds((s) => (s <= 1 ? 0 : s - 1))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [cooldownSeconds])
+
+  const ensureProfiles = useCallback(async (userIds: string[]) => {
+    const missing = Array.from(new Set(userIds.filter((id) => id && !profilesRef.current[id])))
+    if (missing.length === 0) return
+
+    const { data } = await supabase
+      .from('community_profiles')
+      .select(PROFILE_SELECT)
+      .in('user_id', missing)
+
+    if (!data || data.length === 0) return
+    const nextMap = { ...profilesRef.current }
+    for (const p of data as CommunityProfile[]) {
+      nextMap[p.user_id] = p
+    }
+    profilesRef.current = nextMap
+    setProfilesById(nextMap)
+  }, [])
+
+  const ensureMissingQuotedParents = useCallback(
+    async (msgs: GroupMessage[], existingPool: GroupMessage[]) => {
+      const loadedIds = new Set(existingPool.map((m) => m.id))
+      const missingParentIds = Array.from(
+        new Set(
+          msgs
+            .map((m) => m.reply_to_id)
+            .filter((id): id is string => Boolean(id))
+            .filter((id) => !loadedIds.has(id) && !quotedParentsRef.current[id])
+        )
+      )
+      if (missingParentIds.length === 0) return
+
+      const { data } = await supabase
+        .from('group_messages')
+        .select(MESSAGE_SELECT)
+        .in('id', missingParentIds)
+
+      if (!data || data.length === 0) return
+      const fetched = data as GroupMessage[]
+      const nextParents = { ...quotedParentsRef.current }
+      for (const p of fetched) {
+        nextParents[p.id] = p
+      }
+      quotedParentsRef.current = nextParents
+      setQuotedParentsById(nextParents)
+      await ensureProfiles(fetched.map((p) => p.user_id))
+    },
+    [ensureProfiles]
+  )
+
+  // Load thread + latest 40 messages
+  useEffect(() => {
+    let active = true
+    setThread(undefined)
+    setMessages([])
+    setHasOlder(false)
+    setUnreadCount(0)
+    setReplyTo(null)
+    setSendError(null)
+    quotedParentsRef.current = {}
+    setQuotedParentsById({})
+
+    async function loadInitial() {
+      const { data: threadRow, error: threadErr } = await supabase
+        .from('group_threads')
+        .select(
+          'id, slug, title, description, icon_emoji, is_active, is_locked, is_pinned, pinned_at, slow_mode_seconds, message_count, last_message_at, last_message_preview, created_at'
+        )
+        .eq('slug', slug)
+        .maybeSingle()
+
+      if (!active) return
+      if (threadErr || !threadRow) {
+        setThread(null)
+        return
+      }
+
+      const loadedThread = threadRow as GroupThread
+      setThread(loadedThread)
+
+      const { data: msgRows } = await supabase
+        .from('group_messages')
+        .select(MESSAGE_SELECT)
+        .eq('thread_id', loadedThread.id)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(PAGE_SIZE + 1)
+
+      if (!active) return
+      const rows = (msgRows as GroupMessage[]) ?? []
+      const more = rows.length > PAGE_SIZE
+      const pageDesc = more ? rows.slice(0, PAGE_SIZE) : rows
+      const chrono = [...pageDesc].reverse()
+
+      setHasOlder(more)
+      pendingInitialScrollRef.current = true
+      setMessages(chrono)
+
+      const latest = chrono[chrono.length - 1]
+      markGroupSeen(loadedThread.slug, latest?.created_at || loadedThread.last_message_at)
+
+      await Promise.all([
+        ensureProfiles(chrono.map((m) => m.user_id)),
+        ensureMissingQuotedParents(chrono, chrono),
+      ])
+    }
+
+    loadInitial()
+
+    return () => {
+      active = false
+    }
+  }, [slug, ensureProfiles, ensureMissingQuotedParents])
+
+  // Thread-scoped Realtime subscriptions (messages INSERT/DELETE + thread settings UPDATE)
+  useEffect(() => {
+    if (!thread?.id) return
+    const threadId = thread.id
+    const threadSlug = thread.slug
+
+    const channel = supabase
+      .channel(`group-thread-${threadId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'group_messages',
+          filter: `thread_id=eq.${threadId}`,
+        },
+        async (payload) => {
+          const incoming = payload.new as GroupMessage
+          let didAppend = false
+
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev
+            didAppend = true
+            return [...prev, incoming]
+          })
+
+          if (!didAppend) return
+
+          markGroupSeen(threadSlug, incoming.created_at)
+
+          if (isNearBottomRef.current || incoming.user_id === user?.id) {
+            pendingBottomScrollRef.current = true
+            setUnreadCount(0)
+          } else {
+            setUnreadCount((c) => c + 1)
+          }
+
+          await ensureProfiles([incoming.user_id])
+          if (incoming.reply_to_id) {
+            await ensureMissingQuotedParents([incoming], [...messagesRef.current, incoming])
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'group_messages',
+          filter: `thread_id=eq.${threadId}`,
+        },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id
+          if (!deletedId) return
+
+          setMessages((prev) =>
+            prev
+              .filter((m) => m.id !== deletedId)
+              .map((m) => (m.reply_to_id === deletedId ? { ...m, reply_to_id: null } : m))
+          )
+
+          if (quotedParentsRef.current[deletedId]) {
+            const nextParents = { ...quotedParentsRef.current }
+            delete nextParents[deletedId]
+            quotedParentsRef.current = nextParents
+            setQuotedParentsById(nextParents)
+          }
+
+          setReplyTo((curr) => (curr?.id === deletedId ? null : curr))
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'group_threads',
+          filter: `id=eq.${threadId}`,
+        },
+        (payload) => {
+          const updated = payload.new as GroupThread
+          setThread((prev) => (prev ? { ...prev, ...updated } : updated))
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [thread?.id, thread?.slug, user?.id, ensureProfiles, ensureMissingQuotedParents])
+
+  // Synchronize scroll position before paint for initial load, prepended older pages, & live incoming messages
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+
+    if (pendingScrollRestoreRef.current) {
+      const { prevScrollHeight, prevScrollTop } = pendingScrollRestoreRef.current
+      pendingScrollRestoreRef.current = null
+      el.scrollTop = prevScrollTop + (el.scrollHeight - prevScrollHeight)
+      return
+    }
+
+    if (pendingInitialScrollRef.current) {
+      pendingInitialScrollRef.current = false
+      el.scrollTop = el.scrollHeight
+      isNearBottomRef.current = true
+      setIsNearBottom(true)
+      return
+    }
+
+    if (pendingBottomScrollRef.current) {
+      pendingBottomScrollRef.current = false
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    }
+  }, [messages])
+
+  function handleScroll() {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    isNearBottomRef.current = nearBottom
+    setIsNearBottom(nearBottom)
+    if (nearBottom) {
+      setUnreadCount((c) => (c > 0 ? 0 : c))
+    }
+  }
+
+  async function loadOlderMessages() {
+    if (!thread || loadingOlder || !hasOlder || messages.length === 0) return
+    const oldest = messages[0]
+    const el = scrollContainerRef.current
+
+    setLoadingOlder(true)
+    const { data } = await supabase
+      .from('group_messages')
+      .select(MESSAGE_SELECT)
+      .eq('thread_id', thread.id)
+      .or(`created_at.lt.${oldest.created_at},and(created_at.eq.${oldest.created_at},id.lt.${oldest.id})`)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(PAGE_SIZE + 1)
+
+    const rows = (data as GroupMessage[]) ?? []
+    const more = rows.length > PAGE_SIZE
+    const pageDesc = more ? rows.slice(0, PAGE_SIZE) : rows
+    const olderChrono = [...pageDesc].reverse()
+
+    if (el) {
+      pendingScrollRestoreRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      }
+    }
+
+    const existingIds = new Set(messagesRef.current.map((m) => m.id))
+    const uniqueOlder = olderChrono.filter((m) => !existingIds.has(m.id))
+    const combined = [...uniqueOlder, ...messagesRef.current]
+
+    setHasOlder(more)
+    setMessages(combined)
+    setLoadingOlder(false)
+
+    await Promise.all([
+      ensureProfiles(uniqueOlder.map((m) => m.user_id)),
+      ensureMissingQuotedParents(uniqueOlder, combined),
+    ])
+  }
+
+  function handleJumpToMessage(targetId: string) {
+    const el = messageRefs.current[targetId]
+    if (!el) {
+      setJumpNotice('Original message is older — tap "Load older messages" at the top to view it.')
+      setTimeout(() => setJumpNotice(null), 2500)
+      return
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightedMsgId(targetId)
+    setTimeout(() => {
+      setHighlightedMsgId((curr) => (curr === targetId ? null : curr))
+    }, 1600)
+  }
+
+  async function handleSend() {
+    if (!thread || !user || !profile || sending || cooldownSeconds > 0) return
+    const trimmed = draft.trim()
+    if (!trimmed) return
+
+    setSending(true)
+    setSendError(null)
+
+    const { data, error } = await supabase
+      .from('group_messages')
+      .insert({
+        thread_id: thread.id,
+        user_id: user.id,
+        body: trimmed,
+        reply_to_id: replyTo?.id ?? null,
+      })
+      .select(MESSAGE_SELECT)
+      .single()
+
+    setSending(false)
+
+    if (error) {
+      const raw = `${error.message || ''} ${error.details || ''}`
+      const slowMatch = raw.match(/SLOW_MODE:(\d+)/)
+      if (slowMatch) {
+        setCooldownSeconds(parseInt(slowMatch[1], 10))
+        return
+      }
+      if (error.code === '42501' || raw.toLowerCase().includes('row-level security')) {
+        await refreshProfile()
+        setSendError('You cannot send a message right now (thread may be locked or your account restricted).')
+        return
+      }
+      setSendError(error.message || 'Could not send message. Please try again.')
+      return
+    }
+
+    const inserted = data as GroupMessage
+    setDraft('')
+    setReplyTo(null)
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+    }
+
+    pendingBottomScrollRef.current = true
+    setMessages((prev) => (prev.some((m) => m.id === inserted.id) ? prev : [...prev, inserted]))
+    markGroupSeen(thread.slug, inserted.created_at)
+
+    if (!isAdmin && thread.slow_mode_seconds > 0) {
+      setCooldownSeconds(thread.slow_mode_seconds)
+    }
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    const { error } = await supabase.from('group_messages').delete().eq('id', messageId)
+    if (error) {
+      setSendError('Could not delete message. Please try again.')
+      return
+    }
+
+    setMessages((prev) =>
+      prev
+        .filter((m) => m.id !== messageId)
+        .map((m) => (m.reply_to_id === messageId ? { ...m, reply_to_id: null } : m))
+    )
+    if (quotedParentsRef.current[messageId]) {
+      const nextParents = { ...quotedParentsRef.current }
+      delete nextParents[messageId]
+      quotedParentsRef.current = nextParents
+      setQuotedParentsById(nextParents)
+    }
+    setReplyTo((curr) => (curr?.id === messageId ? null : curr))
+  }
+
+  function handleDraftChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    setDraft(e.target.value)
+    if (sendError) setSendError(null)
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
+    }
+  }
+
+  async function handleCopyLink() {
+    try {
+      await navigator.clipboard?.writeText(window.location.href)
+      setCopiedLink(true)
+      setTimeout(() => setCopiedLink(false), 1800)
+    } catch {
+      // Clipboard may be restricted inside some in-app WebViews
+    }
+  }
+
+  if (thread === undefined) {
+    return (
+      <div className="flex h-[100dvh] items-center justify-center bg-wa-bg text-sm text-wa-muted">
+        Loading discussion…
+      </div>
+    )
+  }
+
+  if (thread === null) {
+    return (
+      <div className="flex h-[100dvh] flex-col items-center justify-center gap-4 bg-wa-bg px-6 text-center">
+        <div>
+          <p className="mb-1 text-lg font-semibold text-wa-ink">Group thread not available</p>
+          <p className="text-sm text-wa-muted">This discussion may have been closed or removed.</p>
+        </div>
+        <Link
+          to="/?tab=groups"
+          className="mt-1 inline-flex items-center justify-center rounded-full bg-wa-teal px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-700"
+        >
+          Back to Groups
+        </Link>
+      </div>
+    )
+  }
+
+  const canParticipate = Boolean(
+    user && profile && !isBanned && !isMuted && (!thread.is_locked || isAdmin)
+  )
+  const messagesById = new Map(messages.map((m) => [m.id, m]))
+  const showScrollFab = !isNearBottom || unreadCount > 0
+
+  const profileMenuButton = user ? (
+    <div className="relative flex-none">
+      <button
+        type="button"
+        onClick={() => setShowProfileMenu((v) => !v)}
+        className="flex max-w-[140px] items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/25 transition-colors"
+      >
+        <span
+          className="h-2.5 w-2.5 flex-none rounded-full ring-1 ring-white/60"
+          style={{ backgroundColor: profile?.avatar_color || '#25D366' }}
+        />
+        <span className="truncate">{profile?.nickname || 'Set name'}</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      {showProfileMenu && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setShowProfileMenu(false)} />
+          <div className="absolute right-0 top-10 z-30 w-52 rounded-xl bg-white p-3 text-wa-ink shadow-lg border border-black/10">
+            <div className="border-b border-black/5 pb-2">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-semibold">
+                  {profile?.nickname || 'No nickname yet'}
+                </span>
+                {isAdmin && (
+                  <span className="rounded-full bg-wa-teal px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    Admin
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] text-wa-muted">
+                {profile ? 'Public pen name' : 'Finish setup to join chat'}
+              </p>
+            </div>
+
+            {!profile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProfileMenu(false)
+                  setShowNicknameModal(true)
+                }}
+                className="mt-2 w-full rounded-lg bg-wa-teal/10 px-2.5 py-1.5 text-left text-xs font-semibold text-wa-teal hover:bg-wa-teal/15"
+              >
+                Set nickname
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={async () => {
+                setShowProfileMenu(false)
+                await signOut()
+              }}
+              className="mt-2 w-full rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50"
+            >
+              Sign out
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null
+
+  return (
+    <div className="flex flex-col" style={{ height: '100dvh' }}>
+      <Header
+        title={thread.title}
+        subtitle={thread.description || `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`}
+        icon={thread.icon_emoji || '💬'}
+        showBack
+        backTo="/?tab=groups"
+        right={profileMenuButton}
+      />
+
+      {/* Non-truncated status strip for Slow-mode / Locked pills */}
+      {(thread.is_locked || thread.slow_mode_seconds > 0) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-black/10 bg-[#064E46] px-3 py-1.5 text-[11px] text-white/90">
+          {thread.is_locked && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
+              🔒 Locked
+            </span>
+          )}
+          {thread.slow_mode_seconds > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
+              🕒 {formatSlowMode(thread.slow_mode_seconds)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Scrollable chat canvas */}
+      <div className="relative flex flex-1 flex-col min-h-0">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="chat-wallpaper flex-1 overflow-y-auto py-3"
+        >
+          {/* Thread intro card */}
+          {thread.description && (
+            <div className="mx-auto mb-3 max-w-xl px-3">
+              <div className="rounded-lg bg-[#FCF3D7] px-3 py-2 text-center shadow-bubble">
+                <p
+                  dir="auto"
+                  style={{ unicodeBidi: 'plaintext' }}
+                  className={`text-xs leading-relaxed text-wa-ink ${
+                    isUrdu(thread.description) ? 'font-nastaliq leading-[1.9] text-sm' : ''
+                  }`}
+                >
+                  {thread.description}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Keyset load-older button */}
+          {hasOlder && (
+            <div className="mb-3 flex justify-center">
+              <button
+                type="button"
+                onClick={loadOlderMessages}
+                disabled={loadingOlder}
+                className="rounded-full border border-black/10 bg-white/95 px-4 py-1.5 text-xs font-semibold text-wa-teal shadow-sm hover:bg-white disabled:opacity-50"
+              >
+                {loadingOlder ? 'Loading older…' : 'Load older messages'}
+              </button>
+            </div>
+          )}
+
+          <div className="mx-auto max-w-xl">
+            {messages.length === 0 ? (
+              <p className="mt-10 px-6 text-center text-sm text-wa-muted">
+                No messages yet — start the conversation!
+              </p>
+            ) : (
+              messages.map((msg, idx) => {
+                const prevMsg = idx > 0 ? messages[idx - 1] : null
+                const showDateChip = !prevMsg || getDayKey(prevMsg.created_at) !== getDayKey(msg.created_at)
+                const isOwn = Boolean(user?.id && msg.user_id === user.id)
+                const parentMsg = msg.reply_to_id
+                  ? messagesById.get(msg.reply_to_id) ?? quotedParentsById[msg.reply_to_id] ?? null
+                  : null
+                const parentProfile = parentMsg ? profilesById[parentMsg.user_id] : undefined
+                const canDelete = Boolean(isAdmin || (isOwn && !isBanned))
+
+                return (
+                  <div
+                    key={msg.id}
+                    ref={(el) => {
+                      messageRefs.current[msg.id] = el
+                    }}
+                  >
+                    {showDateChip && (
+                      <div className="my-2 flex justify-center">
+                        <span className="rounded-full bg-white/85 px-3 py-0.5 text-[11px] font-medium text-wa-muted shadow-sm">
+                          {formatSimpleDate(msg.created_at)}
+                        </span>
+                      </div>
+                    )}
+                    <GroupMessageBubble
+                      message={msg}
+                      profile={profilesById[msg.user_id]}
+                      isOwn={isOwn}
+                      replyTarget={parentMsg}
+                      replyTargetProfile={parentProfile}
+                      canReply={canParticipate}
+                      canDelete={canDelete}
+                      isHighlighted={highlightedMsgId === msg.id}
+                      onReply={(target) => {
+                        setReplyTo(target)
+                        textareaRef.current?.focus()
+                      }}
+                      onDelete={handleDeleteMessage}
+                      onJumpToMessage={handleJumpToMessage}
+                    />
+                  </div>
+                )
+              })
+            )}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        {/* Transient jump toast */}
+        {jumpNotice && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full bg-wa-ink/90 px-3.5 py-1.5 text-[11px] font-medium text-white shadow">
+            {jumpNotice}
+          </div>
+        )}
+
+        {/* Scroll-to-bottom FAB — sits inside flex-1 container so it never overlaps bottom compose/reply controls */}
+        {showScrollFab && messages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+              setUnreadCount(0)
+            }}
+            aria-label="Scroll to latest messages"
+            className="absolute bottom-4 right-4 z-10 flex h-10 w-10 items-center justify-center rounded-full border border-gray-200 bg-white text-wa-teal shadow-md hover:bg-gray-50 transition-all"
+          >
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+            {unreadCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-green-500 px-1 text-[10px] font-bold text-white shadow-sm ring-2 ring-white">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Bottom interaction stack */}
+      {thread.is_locked && !isAdmin ? (
+        <div className="border-t border-black/5 bg-[#F0F0F0] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs font-medium text-wa-muted">
+          🔒 This discussion is closed by an admin.
+        </div>
+      ) : authLoading || (user && profileLoading) ? (
+        <div className="border-t border-black/5 bg-[#F0F0F0] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs text-wa-muted">
+          Checking session…
+        </div>
+      ) : !user ? (
+        <div className="border-t border-black/5 bg-[#F0F0F0] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+          {webViewWarning && (
+            <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
+              <div className="flex items-start justify-between gap-2">
+                <p className="leading-relaxed">
+                  In-app browsers (WhatsApp, Facebook, Instagram) block Google sign-in. Tap{' '}
+                  <span className="font-semibold">⋮</span> and choose{' '}
+                  <span className="font-semibold">Open in Chrome / Safari</span>, then sign in.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setWebViewWarning(false)}
+                  className="text-amber-700 hover:text-amber-950 font-bold px-1"
+                  aria-label="Dismiss"
+                >
+                  ×
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="mt-2 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                {copiedLink ? 'Link copied!' : 'Copy link to open in browser'}
+              </button>
+            </div>
+          )}
+
+          {oauthError && (
+            <p className="mb-2 text-center text-xs font-medium text-red-600">{oauthError}</p>
+          )}
+
+          <div className="mx-auto flex max-w-xl justify-center">
+            <button
+              type="button"
+              onClick={() => signInWithGoogle()}
+              className="flex w-full items-center justify-center gap-2.5 rounded-full border border-black/10 bg-white px-4 py-2.5 text-sm font-semibold text-wa-ink shadow-sm hover:bg-gray-50 active:scale-[0.99] transition"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.2 0-5.9-2.7-5.9-6s2.7-6 5.9-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.5 14.5 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12S6.8 21.5 12 21.5c6.9 0 9.1-4.8 9.1-7.3 0-.5 0-.9-.1-1.3H12z" />
+                <path fill="#34A853" d="M3.7 7.6l3.2 2.3C7.7 7.7 9.7 6 12 6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.5 14.5 2.5 12 2.5c-3.7 0-6.9 2.1-8.3 5.1z" />
+                <path fill="#FBBC05" d="M12 21.5c2.5 0 4.6-.8 6.1-2.2l-2.8-2.3c-.8.5-1.8.9-3.3.9-2.5 0-4.7-1.7-5.5-4l-3.2 2.5c1.5 3 4.6 5.1 8.7 5.1z" />
+                <path fill="#4285F4" d="M21.1 14.2c.1-.4.1-.8.1-1.3H12v3.9h5.4c-.3 1.3-1 2.4-2.1 3.1l2.8 2.3c1.7-1.6 3-4.1 3-8z" />
+              </svg>
+              Continue with Google to join chat
+            </button>
+          </div>
+        </div>
+      ) : !profile ? (
+        <div className="border-t border-black/5 bg-[#F0F0F0] px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+          <div className="mx-auto flex max-w-xl justify-center">
+            <button
+              type="button"
+              onClick={() => setShowNicknameModal(true)}
+              className="w-full rounded-full bg-wa-teal px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-700"
+            >
+              Set your nickname to join chat
+            </button>
+          </div>
+        </div>
+      ) : isBanned ? (
+        <div className="border-t border-red-200 bg-red-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs font-medium text-red-700">
+          Your account has been banned from posting in group discussions.
+        </div>
+      ) : isMuted ? (
+        <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs font-medium text-amber-800">
+          You are temporarily muted until {formatMuteUntil(mutedUntil)}.
+        </div>
+      ) : (
+        <div className="flex flex-col border-t border-black/5 bg-[#F0F0F0]">
+          {thread.is_locked && isAdmin && (
+            <div className="border-b border-black/5 bg-amber-50 px-3 py-1 text-center text-[11px] font-medium text-amber-800">
+              🔒 Thread locked — only Admin can post
+            </div>
+          )}
+
+          {sendError && (
+            <div className="flex items-center justify-between gap-2 bg-red-50 px-3 py-1.5 text-xs text-red-700 border-b border-red-100">
+              <span>{sendError}</span>
+              <button type="button" onClick={() => setSendError(null)} className="font-bold px-1">
+                ×
+              </button>
+            </div>
+          )}
+
+          {cooldownSeconds > 0 && (
+            <div className="bg-teal-50 px-3 py-1 text-center text-[11px] font-medium text-wa-teal border-b border-teal-100">
+              Slow mode active — wait {cooldownSeconds}s before sending another message
+            </div>
+          )}
+
+          {replyTo && (
+            <div className="mx-2 mt-2 flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 shadow-sm border-s-4"
+              style={{
+                borderInlineStartColor: replyTo.is_admin_post
+                  ? '#075E54'
+                  : profilesById[replyTo.user_id]?.avatar_color || '#128C7E',
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-wa-teal truncate">
+                  Replying to {profilesById[replyTo.user_id]?.nickname || (replyTo.is_admin_post ? 'Urdu Novel Bank' : 'Reader')}
+                </p>
+                <p
+                  dir="auto"
+                  style={{ unicodeBidi: 'plaintext' }}
+                  className={`truncate text-xs text-wa-muted ${
+                    isUrdu(replyTo.body) ? 'font-nastaliq leading-[1.7]' : ''
+                  } ${isRtlFirst(replyTo.body) ? 'text-right' : 'text-left'}`}
+                >
+                  {replyTo.body}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyTo(null)}
+                aria-label="Cancel reply"
+                className="flex-none rounded-full p-1 text-wa-muted hover:bg-gray-100 hover:text-wa-ink"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-end gap-2 px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              onChange={handleDraftChange}
+              onFocus={() => {
+                if (isNearBottomRef.current) {
+                  setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 150)
+                }
+              }}
+              dir="auto"
+              style={{ unicodeBidi: 'plaintext' }}
+              placeholder={replyTo ? 'Write a reply…' : 'Message'}
+              rows={1}
+              maxLength={2000}
+              disabled={sending}
+              className={[
+                'max-h-[30vh] min-h-[42px] flex-1 resize-none rounded-[20px] bg-white px-4 py-2.5 text-[0.95rem] leading-snug text-wa-ink shadow-sm outline-none placeholder:text-wa-muted disabled:opacity-60',
+                draft && isUrdu(draft) ? 'urdu-text' : '',
+              ].join(' ')}
+            />
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={sending || cooldownSeconds > 0 || !draft.trim()}
+              aria-label="Send message"
+              className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-wa-teal text-white shadow-sm transition active:scale-95 disabled:opacity-45"
+            >
+              {cooldownSeconds > 0 ? (
+                <span className="text-[11px] font-bold">{cooldownSeconds}s</span>
+              ) : (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M2 21l21-9L2 3v7l15 2-15 2z" />
+                </svg>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showNicknameModal && user && !profile && (
+        <GroupNicknameModal
+          onCreate={createProfile}
+          onCancel={() => setShowNicknameModal(false)}
+          onSignOut={signOut}
+        />
+      )}
+    </div>
+  )
+}

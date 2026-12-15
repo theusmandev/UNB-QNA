@@ -1,26 +1,19 @@
 import { CSSProperties, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { channelName, supabase } from '../lib/supabase'
 import { formatSimpleDate } from '../lib/date'
-import { isUrdu } from '../lib/isUrdu'
+import { isRtlFirst, isUrdu } from '../lib/isUrdu'
+import { getGroupLastSeenMap, GROUP_SEEN_EVENT, isGroupUnread } from '../lib/groupStorage'
 import { useLocalIdentity } from '../hooks/useLocalIdentity'
 import { useSiteSettings } from '../contexts/SiteSettingsContext'
 import Header from '../components/Header'
+import GroupsTab from '../components/GroupsTab'
 import UpdatesTab from '../components/UpdatesTab'
 import PoweredByBadge from '../components/PoweredByBadge'
-import type { ActiveQuestionWithCount } from '../types'
+import type { ActiveQuestionWithCount, GroupThread } from '../types'
 
-/** Returns true if the first strong bidi character in the string is RTL. */
-function isRtlFirst(text: string): boolean {
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0
-    // Arabic, Hebrew, Thaana, etc. (broad RTL ranges)
-    if ((cp >= 0x0590 && cp <= 0x08FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) return true
-    // Basic Latin letters / Latin Extended
-    if ((cp >= 0x0041 && cp <= 0x007A) || (cp >= 0x00C0 && cp <= 0x024F)) return false
-  }
-  return false
-}
+type HomeTab = 'chats' | 'groups' | 'updates'
+const TAB_ORDER: HomeTab[] = ['chats', 'groups', 'updates']
 
 function MarqueeTitle({ text, isUrduText }: { text: string; isUrduText: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -111,8 +104,21 @@ export default function Home() {
   })
   const [loadingMore, setLoadingMore] = useState(false)
   const [hasMore, setHasMore] = useState(false)
-  const [activeTab, setActiveTab] = useState<'chats' | 'updates'>('chats')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get('tab')
+  const activeTab: HomeTab =
+    tabParam === 'groups' ? 'groups' : tabParam === 'updates' ? 'updates' : 'chats'
   const [hasUnreadUpdates, setHasUnreadUpdates] = useState(false)
+  const [groupMeta, setGroupMeta] = useState<Pick<GroupThread, 'slug' | 'last_message_at'>[]>([])
+  const [groupLastSeen, setGroupLastSeen] = useState<Record<string, string>>(() => getGroupLastSeenMap())
+
+  function setActiveTab(nextTab: HomeTab) {
+    if (nextTab === 'chats') {
+      setSearchParams({}, { replace: true })
+    } else {
+      setSearchParams({ tab: nextTab }, { replace: true })
+    }
+  }
   
   // PWA Install states
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null)
@@ -151,10 +157,11 @@ export default function Home() {
     const deltaY = endY - touchStartY.current
     
     if (Math.abs(deltaX) > 50 && Math.abs(deltaY) < 40) {
-      if (deltaX > 0 && activeTab === 'updates') {
-        setActiveTab('chats')
-      } else if (deltaX < 0 && activeTab === 'chats') {
-        setActiveTab('updates')
+      const idx = TAB_ORDER.indexOf(activeTab)
+      if (deltaX < 0 && idx < TAB_ORDER.length - 1) {
+        setActiveTab(TAB_ORDER[idx + 1])
+      } else if (deltaX > 0 && idx > 0) {
+        setActiveTab(TAB_ORDER[idx - 1])
       }
     }
     
@@ -226,9 +233,36 @@ export default function Home() {
       })
       .subscribe()
 
+    // Check for unread groups (lightweight metadata + group_threads Realtime only)
+    async function checkGroups() {
+      const { data } = await supabase
+        .from('group_threads')
+        .select('slug, last_message_at')
+        .eq('is_active', true)
+      if (data) {
+        setGroupMeta(data as Pick<GroupThread, 'slug' | 'last_message_at'>[])
+      }
+    }
+    checkGroups()
+
+    const groupsChannel = supabase.channel('home-groups-badge')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_threads' }, () => {
+        checkGroups()
+      })
+      .subscribe()
+
+    function refreshGroupSeen() {
+      setGroupLastSeen(getGroupLastSeenMap())
+    }
+    window.addEventListener(GROUP_SEEN_EVENT, refreshGroupSeen)
+    window.addEventListener('storage', refreshGroupSeen)
+
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+      window.removeEventListener(GROUP_SEEN_EVENT, refreshGroupSeen)
+      window.removeEventListener('storage', refreshGroupSeen)
       supabase.removeChannel(channel)
+      supabase.removeChannel(groupsChannel)
     }
   }, [isInstalled])
 
@@ -281,6 +315,8 @@ export default function Home() {
       }
     })
   } catch {}
+
+  const unreadGroupsCount = groupMeta.filter((g) => isGroupUnread(g, groupLastSeen)).length
 
   const rightHeader = (
     <a 
@@ -425,12 +461,14 @@ export default function Home() {
               )}
             </div>
           )
+        ) : activeTab === 'groups' ? (
+          <GroupsTab />
         ) : (
           <UpdatesTab visitorId={visitorId} />
         )}
       </div>
       
-      <div className="sticky bottom-0 z-40 flex w-full bg-[#F0F0F0] border-t border-black/5 pb-safe mt-auto">
+      <div className="sticky bottom-0 z-40 flex w-full bg-[#F0F0F0] border-t border-black/5 pb-[env(safe-area-inset-bottom)] mt-auto">
         <button 
           onClick={() => setActiveTab('chats')}
           className={`relative flex-1 flex flex-col items-center justify-center py-2.5 gap-1 transition-colors ${activeTab === 'chats' ? 'text-wa-teal' : 'text-wa-muted hover:bg-black/5'}`}
@@ -449,6 +487,26 @@ export default function Home() {
         </button>
 
         <button 
+          onClick={() => setActiveTab('groups')}
+          className={`relative flex-1 flex flex-col items-center justify-center py-2.5 gap-1 transition-colors ${activeTab === 'groups' ? 'text-wa-teal' : 'text-wa-muted hover:bg-black/5'}`}
+        >
+          <div className="relative">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            {unreadGroupsCount > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-green-500 px-1 text-[9px] font-bold text-white shadow-sm ring-2 ring-[#F0F0F0]">
+                {unreadGroupsCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-medium">Groups</span>
+        </button>
+
+        <button 
           onClick={() => setActiveTab('updates')}
           className={`relative flex-1 flex flex-col items-center justify-center py-2.5 gap-1 transition-colors ${activeTab === 'updates' ? 'text-wa-teal' : 'text-wa-muted hover:bg-black/5'}`}
         >
@@ -458,7 +516,7 @@ export default function Home() {
               <path d="M12 8v4l3 3"></path>
             </svg>
             {hasUnreadUpdates && (
-              <span className="absolute 1 top-0 right-0 h-2.5 w-2.5 rounded-full bg-green-500 ring-2 ring-[#F0F0F0]" />
+              <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-green-500 ring-2 ring-[#F0F0F0]" />
             )}
           </div>
           <span className="text-[10px] font-medium">Updates</span>

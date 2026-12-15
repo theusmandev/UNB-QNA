@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { supabase } from '../lib/supabase'
+import { useAuth } from './useAuth'
+import type { CommunityProfile } from '../types'
+
+const IN_APP_WEBVIEW_RE = /FBAN|FBAV|Instagram|\bwv\b|Line\/|Snapchat|Twitter/i
+
+export function detectInAppWebView(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return IN_APP_WEBVIEW_RE.test(navigator.userAgent || '')
+}
+
+function mapProfileError(err: { code?: string; message?: string } | null): string {
+  if (!err) return 'Could not save your nickname. Please try again.'
+  const msg = (err.message || '').toLowerCase()
+  if (err.code === '23505' || msg.includes('duplicate key') || msg.includes('unique')) {
+    return 'That nickname is already taken. Please choose another one.'
+  }
+  if (msg.includes('reserved')) {
+    return 'This nickname is reserved and cannot be used.'
+  }
+  if (msg.includes('between 2 and 24')) {
+    return 'Nickname must be between 2 and 24 characters.'
+  }
+  return err.message || 'Could not save your nickname. Please try again.'
+}
+
+export function useCommunityProfile() {
+  const { user, isAdmin, loading: authLoading, signOut } = useAuth()
+  const [profile, setProfile] = useState<CommunityProfile | null>(null)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [webViewWarning, setWebViewWarning] = useState(false)
+  const [oauthError, setOauthError] = useState<string | null>(null)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+
+  const isInAppWebView = detectInAppWebView()
+  const reqIdRef = useRef(0)
+
+  const fetchProfile = useCallback(async (userId: string) => {
+    const reqId = ++reqIdRef.current
+    setProfileLoading(true)
+    try {
+      const { data, error } = await supabase
+        .from('community_profiles')
+        .select('user_id, nickname, avatar_color, is_banned, muted_until, created_at')
+        .eq('user_id', userId)
+        .maybeSingle()
+
+      if (reqId !== reqIdRef.current) return null
+      if (error) {
+        setProfile(null)
+        return null
+      }
+      const next = (data as CommunityProfile | null) ?? null
+      setProfile(next)
+      return next
+    } finally {
+      if (reqId === reqIdRef.current) {
+        setProfileLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (authLoading) return
+    if (!user?.id) {
+      reqIdRef.current += 1
+      setProfile(null)
+      setProfileLoading(false)
+      return
+    }
+    fetchProfile(user.id)
+  }, [authLoading, user?.id, fetchProfile])
+
+  // Auto-clear mute state once muted_until passes while the user stays in a thread
+  useEffect(() => {
+    if (!profile?.muted_until) return
+    const msLeft = new Date(profile.muted_until).getTime() - Date.now()
+    if (msLeft <= 0) return
+    const timer = setTimeout(() => setNowTick(Date.now()), Math.min(msLeft + 250, 2147483647))
+    return () => clearTimeout(timer)
+  }, [profile?.muted_until])
+
+  const refreshProfile = useCallback(async () => {
+    if (!user?.id) return null
+    return fetchProfile(user.id)
+  }, [user?.id, fetchProfile])
+
+  const signInWithGoogle = useCallback(async () => {
+    setOauthError(null)
+    if (isInAppWebView) {
+      setWebViewWarning(true)
+      return { blockedByWebView: true as const, error: null }
+    }
+
+    const redirectTo = window.location.origin + window.location.pathname + window.location.search
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo },
+    })
+
+    if (error) {
+      setOauthError(error.message || 'Could not start Google sign-in. Please try again.')
+    }
+
+    return { blockedByWebView: false as const, error }
+  }, [isInAppWebView])
+
+  const createProfile = useCallback(
+    async (nickname: string, avatarColor: string): Promise<{ profile: CommunityProfile | null; error: string | null }> => {
+      if (!user?.id) {
+        return { profile: null, error: 'Please sign in with Google first.' }
+      }
+
+      const { data, error } = await supabase
+        .from('community_profiles')
+        .insert({
+          user_id: user.id,
+          nickname: nickname.trim(),
+          avatar_color: avatarColor,
+        })
+        .select('user_id, nickname, avatar_color, is_banned, muted_until, created_at')
+        .single()
+
+      if (error || !data) {
+        return { profile: null, error: mapProfileError(error) }
+      }
+
+      const created = data as CommunityProfile
+      setProfile(created)
+      return { profile: created, error: null }
+    },
+    [user?.id]
+  )
+
+  const isBanned = Boolean(profile?.is_banned)
+  const isMuted = Boolean(profile?.muted_until && new Date(profile.muted_until).getTime() > nowTick)
+
+  return {
+    user,
+    isAdmin,
+    authLoading,
+    profile,
+    profileLoading,
+    isBanned,
+    isMuted,
+    mutedUntil: profile?.muted_until ?? null,
+    isInAppWebView,
+    webViewWarning,
+    setWebViewWarning,
+    oauthError,
+    signInWithGoogle,
+    createProfile,
+    refreshProfile,
+    signOut,
+  }
+}
