@@ -5,15 +5,17 @@ import AdminOverviewTab from './AdminOverviewTab'
 import AdminQuestionsTab from './AdminQuestionsTab'
 import AdminResponsesTab from './AdminResponsesTab'
 import AdminUpdatesTab from './AdminUpdatesTab'
+import AdminGroupsTab from '../components/AdminGroupsTab'
 import AdminSettingsTab from './AdminSettingsTab'
 
-type Tab = 'overview' | 'questions' | 'responses' | 'updates' | 'settings'
+type Tab = 'overview' | 'questions' | 'responses' | 'updates' | 'groups' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'questions', label: 'Questions' },
   { id: 'responses', label: 'Responses' },
   { id: 'updates', label: 'Updates' },
+  { id: 'groups', label: 'Groups' },
   { id: 'settings', label: 'Settings' },
 ]
 
@@ -82,6 +84,7 @@ export default function AdminPanel() {
           />
         )}
         {tab === 'updates' && <AdminUpdatesTab />}
+        {tab === 'groups' && <AdminGroupsTab />}
         {tab === 'settings' && <AdminSettingsTab />}
       </main>
     </div>

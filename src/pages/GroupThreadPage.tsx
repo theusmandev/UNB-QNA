@@ -500,6 +500,37 @@ export default function GroupThreadPage() {
     setReplyTo((curr) => (curr?.id === messageId ? null : curr))
   }
 
+  async function updateUserModeration(
+    targetUserId: string,
+    patch: Partial<Pick<CommunityProfile, 'muted_until' | 'is_banned'>>
+  ) {
+    if (!isAdmin) return
+    const { data, error } = await supabase
+      .from('community_profiles')
+      .update(patch)
+      .eq('user_id', targetUserId)
+      .select(PROFILE_SELECT)
+      .single()
+
+    if (error || !data) {
+      setSendError('Could not update member moderation status.')
+      return
+    }
+
+    const updated = data as CommunityProfile
+    profilesRef.current = { ...profilesRef.current, [targetUserId]: updated }
+    setProfilesById((prev) => ({ ...prev, [targetUserId]: updated }))
+  }
+
+  async function handleMuteUser(targetUserId: string, minutes: number) {
+    const until = minutes > 0 ? new Date(Date.now() + minutes * 60_000).toISOString() : null
+    await updateUserModeration(targetUserId, { muted_until: until })
+  }
+
+  async function handleBanUser(targetUserId: string) {
+    await updateUserModeration(targetUserId, { is_banned: true })
+  }
+
   function handleDraftChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     setDraft(e.target.value)
     if (sendError) setSendError(null)
@@ -719,12 +750,15 @@ export default function GroupThreadPage() {
                       replyTargetProfile={parentProfile}
                       canReply={canParticipate}
                       canDelete={canDelete}
+                      showModControls={Boolean(isAdmin && !msg.is_admin_post)}
                       isHighlighted={highlightedMsgId === msg.id}
                       onReply={(target) => {
                         setReplyTo(target)
                         textareaRef.current?.focus()
                       }}
                       onDelete={handleDeleteMessage}
+                      onMuteUser={handleMuteUser}
+                      onBanUser={handleBanUser}
                       onJumpToMessage={handleJumpToMessage}
                     />
                   </div>

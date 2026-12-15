@@ -11,9 +11,12 @@ interface GroupMessageBubbleProps {
   replyTargetProfile?: CommunityProfile
   canReply: boolean
   canDelete: boolean
+  showModControls?: boolean
   isHighlighted?: boolean
   onReply: (message: GroupMessage) => void
   onDelete: (messageId: string) => Promise<void> | void
+  onMuteUser?: (userId: string, minutes: number) => Promise<void> | void
+  onBanUser?: (userId: string) => Promise<void> | void
   onJumpToMessage: (messageId: string) => void
 }
 
@@ -34,20 +37,28 @@ export default function GroupMessageBubble({
   replyTargetProfile,
   canReply,
   canDelete,
+  showModControls = false,
   isHighlighted = false,
   onReply,
   onDelete,
+  onMuteUser,
+  onBanUser,
   onJumpToMessage,
 }: GroupMessageBubbleProps) {
   const [isExpanded, setIsExpanded] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [showModMenu, setShowModMenu] = useState(false)
+  const [confirmingBan, setConfirmingBan] = useState(false)
+  const [modBusy, setModBusy] = useState(false)
 
   const rtl = isRtlFirst(message.body)
   const urduFont = isUrdu(message.body)
   const senderName = profile?.nickname || (message.is_admin_post ? 'Urdu Novel Bank' : 'Reader')
   const senderColor = message.is_admin_post ? '#075E54' : profile?.avatar_color || '#128C7E'
   const senderUrdu = isUrdu(senderName)
+  const isSenderBanned = Boolean(profile?.is_banned)
+  const isSenderMuted = Boolean(profile?.muted_until && new Date(profile.muted_until).getTime() > Date.now())
 
   const CHARACTER_LIMIT = 450
   const isLong = message.body.length > CHARACTER_LIMIT
@@ -70,6 +81,29 @@ export default function GroupMessageBubble({
     } finally {
       setDeleting(false)
       setConfirmingDelete(false)
+    }
+  }
+
+  async function handleMute(minutes: number) {
+    if (!onMuteUser || modBusy) return
+    setModBusy(true)
+    try {
+      await onMuteUser(message.user_id, minutes)
+      setShowModMenu(false)
+    } finally {
+      setModBusy(false)
+    }
+  }
+
+  async function handleConfirmBan() {
+    if (!onBanUser || modBusy) return
+    setModBusy(true)
+    try {
+      await onBanUser(message.user_id)
+      setConfirmingBan(false)
+      setShowModMenu(false)
+    } finally {
+      setModBusy(false)
     }
   }
 
@@ -99,6 +133,16 @@ export default function GroupMessageBubble({
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
                 Admin
+              </span>
+            )}
+            {showModControls && isSenderBanned && (
+              <span className="rounded-full bg-red-100 px-1.5 py-[1px] text-[9.5px] font-semibold text-red-700">
+                Banned
+              </span>
+            )}
+            {showModControls && !isSenderBanned && isSenderMuted && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-[1px] text-[9.5px] font-semibold text-amber-800">
+                Muted
               </span>
             )}
           </div>
@@ -192,8 +236,8 @@ export default function GroupMessageBubble({
         )}
 
         {/* Footer row: compact actions + timestamp */}
-        <div className="mt-1.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {canReply && !confirmingDelete && (
               <button
                 type="button"
@@ -212,11 +256,31 @@ export default function GroupMessageBubble({
             {canDelete && !confirmingDelete && (
               <button
                 type="button"
-                onClick={() => setConfirmingDelete(true)}
+                onClick={() => {
+                  setShowModMenu(false)
+                  setConfirmingBan(false)
+                  setConfirmingDelete(true)
+                }}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-wa-muted hover:text-red-600 transition-colors"
                 aria-label="Delete message"
               >
                 Delete
+              </button>
+            )}
+
+            {showModControls && !confirmingDelete && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowModMenu((v) => !v)
+                  setConfirmingBan(false)
+                }}
+                className={`inline-flex items-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  showModMenu ? 'text-wa-teal' : 'text-wa-muted hover:text-wa-ink'
+                }`}
+                aria-label="Admin moderation options"
+              >
+                Mod ▾
               </button>
             )}
 
@@ -245,6 +309,76 @@ export default function GroupMessageBubble({
 
           <span className="flex-none text-[10px] text-wa-muted">{formatTime(message.created_at)}</span>
         </div>
+
+        {/* Admin-only quick moderation strip */}
+        {showModControls && showModMenu && !confirmingDelete && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/5 pt-2 text-[11px]">
+            {confirmingBan ? (
+              <>
+                <span className="font-medium text-red-600">Ban user?</span>
+                <button
+                  type="button"
+                  disabled={modBusy}
+                  onClick={handleConfirmBan}
+                  className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {modBusy ? '…' : 'Yes'}
+                </button>
+                <button
+                  type="button"
+                  disabled={modBusy}
+                  onClick={() => setConfirmingBan(false)}
+                  className="rounded border border-black/10 bg-white px-2 py-0.5 font-medium text-wa-muted hover:text-wa-ink disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                {isSenderMuted ? (
+                  <button
+                    type="button"
+                    disabled={modBusy}
+                    onClick={() => handleMute(0)}
+                    className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    Unmute
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={modBusy}
+                      onClick={() => handleMute(60)}
+                      className="rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
+                    >
+                      Mute 1h
+                    </button>
+                    <button
+                      type="button"
+                      disabled={modBusy}
+                      onClick={() => handleMute(1440)}
+                      className="rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
+                    >
+                      Mute 24h
+                    </button>
+                  </>
+                )}
+
+                {!isSenderBanned && (
+                  <button
+                    type="button"
+                    disabled={modBusy}
+                    onClick={() => setConfirmingBan(true)}
+                    className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    Ban User
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
