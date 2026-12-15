@@ -9,13 +9,13 @@ create extension if not exists pgcrypto;
 -- ============================================================================
 
 create table if not exists public.questions (
-  id            uuid primary key default gen_random_uuid(),
-  slug          text not null unique,
-  question_text text not null,
-  is_active     boolean not null default true,
+  id                  uuid primary key default gen_random_uuid(),
+  slug                text not null unique,
+  question_text       text not null,
+  is_active           boolean not null default true,
   accepting_responses boolean not null default true,
-  last_viewed_at timestamptz,
-  created_at    timestamptz not null default now()
+  last_viewed_at      timestamptz,
+  created_at          timestamptz not null default now()
 );
 
 alter table public.questions add column if not exists is_pinned boolean not null default false;
@@ -45,6 +45,45 @@ create index if not exists responses_created_at_idx on public.responses(created_
 create index if not exists questions_slug_idx on public.questions(slug);
 
 -- ============================================================================
+-- ADMIN USERS & AUTH HELPER
+-- ============================================================================
+-- Admins must be explicitly registered in public.admin_users (via SQL Editor):
+--   insert into public.admin_users (user_id, email)
+--   select id, email from auth.users where lower(email) = lower('admin@example.com')
+--   on conflict (user_id) do update set email = excluded.email;
+
+create table if not exists public.admin_users (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  email      text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.admin_users enable row level security;
+
+drop policy if exists "users can check own admin status" on public.admin_users;
+create policy "users can check own admin status"
+  on public.admin_users
+  for select
+  to authenticated
+  using (user_id = auth.uid());
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1
+    from public.admin_users
+    where user_id = auth.uid()
+  );
+$$;
+
+grant execute on function public.is_admin() to anon, authenticated;
+
+-- ============================================================================
 -- ROW LEVEL SECURITY
 -- ============================================================================
 
@@ -68,29 +107,29 @@ create policy "authenticated can view all questions"
   on public.questions
   for select
   to authenticated
-  using (true);
+  using (public.is_admin());
 
 drop policy if exists "authenticated can insert questions" on public.questions;
 create policy "authenticated can insert questions"
   on public.questions
   for insert
   to authenticated
-  with check (true);
+  with check (public.is_admin());
 
 drop policy if exists "authenticated can update questions" on public.questions;
 create policy "authenticated can update questions"
   on public.questions
   for update
   to authenticated
-  using (true)
-  with check (true);
+  using (public.is_admin())
+  with check (public.is_admin());
 
 drop policy if exists "authenticated can delete questions" on public.questions;
 create policy "authenticated can delete questions"
   on public.questions
   for delete
   to authenticated
-  using (true);
+  using (public.is_admin());
 
 -- ---- responses --------------------------------------------------------------
 
@@ -115,7 +154,7 @@ create policy "authenticated can view all responses"
   on public.responses
   for select
   to authenticated
-  using (true);
+  using (public.is_admin());
 
 -- Only signed-in admins can reply — and only once: the row must not already
 -- have a reply_text. This blocks edits/second replies at the database level,
@@ -125,8 +164,8 @@ create policy "authenticated can reply once"
   on public.responses
   for update
   to authenticated
-  using (reply_text is null)
-  with check (true);
+  using (public.is_admin() and reply_text is null)
+  with check (public.is_admin());
 
 -- No delete policy on responses: individual responses are never deleted
 -- directly. They are removed only via "on delete cascade" when their parent
@@ -178,6 +217,7 @@ $$;
 grant execute on function public.get_response_count(text) to anon, authenticated;
 
 drop function if exists public.get_active_questions_with_counts();
+drop function if exists public.get_active_questions_with_counts(int, int);
 create or replace function public.get_active_questions_with_counts(
   p_limit int default null,
   p_offset int default null
@@ -198,8 +238,8 @@ security definer
 set search_path = public
 stable
 as $$
-  select 
-    q.slug, 
+  select
+    q.slug,
     q.question_text,
     count(r.id)::integer as response_count,
     count(r.id) filter (where r.reply_text is not null)::integer as published_reply_count,
@@ -217,7 +257,7 @@ as $$
   offset p_offset;
 $$;
 
-grant execute on function public.get_active_questions_with_counts() to anon, authenticated;
+grant execute on function public.get_active_questions_with_counts(int, int) to anon, authenticated;
 
 -- ============================================================================
 -- TRIGGERS
@@ -233,7 +273,13 @@ begin
   if NEW.is_pinned = true and (TG_OP = 'INSERT' or OLD.is_pinned = false) then
     execute format('select count(*) from public.%I where is_pinned = true', TG_TABLE_NAME) into pinned_count;
     if pinned_count >= 3 then
-      raise exception 'You can only pin up to 3 %', (case when TG_TABLE_NAME = 'questions' then 'chats' else 'updates' end);
+      raise exception 'You can only pin up to 3 %', (
+        case TG_TABLE_NAME
+          when 'questions' then 'chats'
+          when 'group_threads' then 'groups'
+          else 'updates'
+        end
+      );
     end if;
   end if;
   return NEW;
@@ -288,9 +334,9 @@ create index if not exists responses_lower_email_idx on public.responses(lower(r
 -- ============================================================================
 -- NOTES
 -- ============================================================================
--- Admin accounts are created directly in Supabase Auth (Dashboard → Authentication
--- → Users → Add user, or via the Auth API) — there is no public sign-up flow in
--- this app, so anyone who can sign in is trusted as an admin.
+-- Admin accounts must exist in auth.users AND have a matching row in
+-- public.admin_users. Public readers sign in via Google OAuth (role
+-- 'authenticated'), so admin privileges are strictly gated on public.is_admin().
 
 -- Enable Realtime for the admin panel
 begin;
@@ -339,18 +385,18 @@ drop policy if exists "public can view updates" on public.updates;
 create policy "public can view updates" on public.updates for select to anon, authenticated using (true);
 
 drop policy if exists "admin can insert updates" on public.updates;
-create policy "admin can insert updates" on public.updates for insert to authenticated with check (true);
+create policy "admin can insert updates" on public.updates for insert to authenticated with check (public.is_admin());
 
 drop policy if exists "admin can update updates" on public.updates;
-create policy "admin can update updates" on public.updates for update to authenticated using (true) with check (true);
+create policy "admin can update updates" on public.updates for update to authenticated using (public.is_admin()) with check (public.is_admin());
 
 drop policy if exists "admin can delete updates" on public.updates;
-create policy "admin can delete updates" on public.updates for delete to authenticated using (true);
+create policy "admin can delete updates" on public.updates for delete to authenticated using (public.is_admin());
 
 -- update_reactions table policies
 -- Visitors only interact via RPCs to prevent reading all rows or inserting-then-selecting
 drop policy if exists "admin can view all reactions" on public.update_reactions;
-create policy "admin can view all reactions" on public.update_reactions for select to authenticated using (true);
+create policy "admin can view all reactions" on public.update_reactions for select to authenticated using (public.is_admin());
 
 -- RPC: Toggle reaction
 drop function if exists public.toggle_update_reaction(uuid, uuid, text);
@@ -363,7 +409,7 @@ as $$
 declare
   existing_id uuid;
 begin
-  select id into existing_id 
+  select id into existing_id
   from public.update_reactions
   where update_id = p_update_id and visitor_id = p_visitor_id and reaction = p_reaction;
 
@@ -379,6 +425,7 @@ grant execute on function public.toggle_update_reaction(uuid, uuid, text) to ano
 
 -- RPC: Get updates with reaction counts (Returns JSON aggregated reaction counts)
 drop function if exists public.get_updates_with_reactions();
+drop function if exists public.get_updates_with_reactions(int, int);
 create or replace function public.get_updates_with_reactions(
   p_limit int default null,
   p_offset int default null
@@ -397,10 +444,10 @@ security definer
 set search_path = public
 stable
 as $$
-  select 
-    u.id, 
+  select
+    u.id,
     u.title,
-    u.content, 
+    u.content,
     u.created_at,
     coalesce(
       (
@@ -411,7 +458,7 @@ as $$
           where update_id = u.id
           group by reaction
         ) r
-      ), 
+      ),
       '{}'::jsonb
     ) as reactions,
     u.is_pinned,
@@ -421,7 +468,7 @@ as $$
   limit p_limit
   offset p_offset;
 $$;
-grant execute on function public.get_updates_with_reactions() to anon, authenticated;
+grant execute on function public.get_updates_with_reactions(int, int) to anon, authenticated;
 
 -- Add new tables to Realtime
 alter publication supabase_realtime add table public.updates, public.update_reactions;
@@ -457,10 +504,11 @@ drop policy if exists "public can view site settings" on public.site_settings;
 create policy "public can view site settings" on public.site_settings for select to anon, authenticated using (true);
 
 drop policy if exists "admin can update site settings" on public.site_settings;
-create policy "admin can update site settings" on public.site_settings for update to authenticated using (true) with check (true);
+create policy "admin can update site settings" on public.site_settings for update to authenticated using (public.is_admin()) with check (public.is_admin());
 
 -- Add to realtime
 alter publication supabase_realtime add table public.site_settings;
+
 -- ============================================================================
 -- PHASE 2: RESPONSE REACTIONS
 -- ============================================================================
@@ -479,7 +527,7 @@ create index if not exists response_reactions_response_id_idx on public.response
 alter table public.response_reactions enable row level security;
 
 drop policy if exists "admin can view all response reactions" on public.response_reactions;
-create policy "admin can view all response reactions" on public.response_reactions for select to authenticated using (true);
+create policy "admin can view all response reactions" on public.response_reactions for select to authenticated using (public.is_admin());
 
 drop function if exists public.toggle_response_reaction(uuid, uuid, text);
 create function public.toggle_response_reaction(p_response_id uuid, p_visitor_id uuid, p_reaction text)
@@ -487,11 +535,11 @@ returns void
 language plpgsql
 security definer
 set search_path = public
-as $body
+as $$
 declare
   existing_id uuid;
 begin
-  select id into existing_id 
+  select id into existing_id
   from public.response_reactions
   where response_id = p_response_id and visitor_id = p_visitor_id and reaction = p_reaction;
 
@@ -502,7 +550,7 @@ begin
     values (p_response_id, p_visitor_id, p_reaction);
   end if;
 end;
-$body;
+$$;
 grant execute on function public.toggle_response_reaction(uuid, uuid, text) to anon, authenticated;
 
 drop function if exists public.get_public_feed(text);
@@ -519,12 +567,12 @@ language sql
 security definer
 set search_path = public
 stable
-as $body
-  select 
+as $$
+  select
     r.id,
-    r.message, 
-    r.reply_text, 
-    r.replied_at, 
+    r.message,
+    r.reply_text,
+    r.replied_at,
     r.reader_name,
     coalesce(
       (
@@ -535,7 +583,7 @@ as $body
           where response_id = r.id
           group by reaction
         ) rr
-      ), 
+      ),
       '{}'::jsonb
     ) as reactions
   from public.responses r
@@ -543,7 +591,7 @@ as $body
   where q.slug = p_slug
     and r.reply_text is not null
   order by r.replied_at asc;
-$body;
+$$;
 
 grant execute on function public.get_public_feed(text) to anon, authenticated;
 
@@ -555,134 +603,154 @@ alter publication supabase_realtime add table public.response_reactions;
 -- ============================================================================
 -- Returns per-reader message counts for a given question, used by the admin
 -- Responses tab to show context like "Usman has sent 5 messages, 3 replied".
--- SECURITY DEFINER + GRANT to authenticated only — reader_email is PII.
+-- SECURITY DEFINER + restricted by public.is_admin() — reader_email is PII.
 
-DROP FUNCTION IF EXISTS public.get_reader_stats_for_question(uuid);
-CREATE OR REPLACE FUNCTION public.get_reader_stats_for_question(p_question_id uuid)
-RETURNS TABLE(reader_email text, total_count bigint, replied_count bigint)
-LANGUAGE sql
-SECURITY DEFINER
-SET search_path = public
-STABLE
-AS $$
-  SELECT
+drop function if exists public.get_reader_stats_for_question(uuid);
+create or replace function public.get_reader_stats_for_question(p_question_id uuid)
+returns table(reader_email text, total_count bigint, replied_count bigint)
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select
     r.reader_email,
-    COUNT(*)::bigint        AS total_count,
-    COUNT(r.reply_text)::bigint AS replied_count
-  FROM public.responses r
-  WHERE r.question_id = p_question_id
-  GROUP BY r.reader_email;
+    count(*)::bigint            as total_count,
+    count(r.reply_text)::bigint as replied_count
+  from public.responses r
+  where r.question_id = p_question_id
+  group by r.reader_email;
+end;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.get_reader_stats_for_question(uuid) TO authenticated;
+revoke all on function public.get_reader_stats_for_question(uuid) from public;
+grant execute on function public.get_reader_stats_for_question(uuid) to authenticated;
 
 -- ============================================================================
 -- ADMIN: OVERVIEW STATS
 -- ============================================================================
--- Returns a single JSON object with high-level stats and leaderboard for the 
+-- Returns a single JSON object with high-level stats and leaderboard for the
 -- admin dashboard overview tab, parameterized for filtering.
 
-CREATE INDEX IF NOT EXISTS questions_created_at_idx ON public.questions(created_at desc);
+create index if not exists questions_created_at_idx on public.questions(created_at desc);
 
-DROP FUNCTION IF EXISTS public.get_admin_overview_stats();
-CREATE OR REPLACE FUNCTION public.get_admin_overview_stats(
+drop function if exists public.get_admin_overview_stats();
+drop function if exists public.get_admin_overview_stats(text, text, text, text);
+create or replace function public.get_admin_overview_stats(
   p_time_global text,
   p_time_leaderboard text,
   p_question_status text,
   p_reader_type text
 )
-RETURNS json
-LANGUAGE sql
-SECURITY DEFINER
-SET search_path = public
-STABLE
-AS $$
-  WITH time_bounds AS (
-    SELECT 
-      CASE 
-        WHEN p_time_global = 'today' THEN date_trunc('day', now())
-        WHEN p_time_global = 'last_7_days' THEN now() - interval '7 days'
-        WHEN p_time_global = 'last_30_days' THEN now() - interval '30 days'
-        ELSE '1970-01-01'::timestamptz 
-      END as global_start,
-      CASE 
-        WHEN p_time_leaderboard = 'this_week' THEN date_trunc('week', now())
-        WHEN p_time_leaderboard = 'this_month' THEN date_trunc('month', now())
-        ELSE '1970-01-01'::timestamptz 
-      END as leaderboard_start
+returns json
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+declare
+  v_result json;
+begin
+  if not public.is_admin() then
+    raise exception 'Forbidden' using errcode = '42501';
+  end if;
+
+  with time_bounds as (
+    select
+      case
+        when p_time_global = 'today' then date_trunc('day', now())
+        when p_time_global = 'last_7_days' then now() - interval '7 days'
+        when p_time_global = 'last_30_days' then now() - interval '30 days'
+        else '1970-01-01'::timestamptz
+      end as global_start,
+      case
+        when p_time_leaderboard = 'this_week' then date_trunc('week', now())
+        when p_time_leaderboard = 'this_month' then date_trunc('month', now())
+        else '1970-01-01'::timestamptz
+      end as leaderboard_start
   ),
-  filtered_questions AS (
-    SELECT id, is_active
-    FROM public.questions q, time_bounds tb
-    WHERE q.created_at >= tb.global_start
-      AND (p_question_status = 'all' 
-           OR (p_question_status = 'active' AND q.is_active = true)
-           OR (p_question_status = 'inactive' AND q.is_active = false))
+  filtered_questions as (
+    select id, is_active
+    from public.questions q, time_bounds tb
+    where q.created_at >= tb.global_start
+      and (p_question_status = 'all'
+           or (p_question_status = 'active' and q.is_active = true)
+           or (p_question_status = 'inactive' and q.is_active = false))
   ),
-  question_stats AS (
-    SELECT 
-      COUNT(*) AS total_questions,
-      COUNT(*) FILTER (WHERE is_active = true) AS active_questions
-    FROM filtered_questions
+  question_stats as (
+    select
+      count(*) as total_questions,
+      count(*) filter (where is_active = true) as active_questions
+    from filtered_questions
   ),
-  filtered_responses AS (
-    SELECT r.reader_email, r.reply_text
-    FROM public.responses r
-    JOIN public.questions q ON q.id = r.question_id,
+  filtered_responses as (
+    select r.reader_email, r.reply_text
+    from public.responses r
+    join public.questions q on q.id = r.question_id,
     time_bounds tb
-    WHERE r.created_at >= tb.global_start
-      AND (p_question_status = 'all' 
-           OR (p_question_status = 'active' AND q.is_active = true)
-           OR (p_question_status = 'inactive' AND q.is_active = false))
+    where r.created_at >= tb.global_start
+      and (p_question_status = 'all'
+           or (p_question_status = 'active' and q.is_active = true)
+           or (p_question_status = 'inactive' and q.is_active = false))
   ),
-  response_stats AS (
-    SELECT
-      COUNT(DISTINCT reader_email) AS unique_readers,
-      COUNT(*) FILTER (WHERE reply_text IS NOT NULL) AS published_replies,
-      COUNT(*) FILTER (WHERE reply_text IS NULL) AS pending_replies
-    FROM filtered_responses
+  response_stats as (
+    select
+      count(distinct reader_email) as unique_readers,
+      count(*) filter (where reply_text is not null) as published_replies,
+      count(*) filter (where reply_text is null) as pending_replies
+    from filtered_responses
   ),
-  update_stats AS (
-    SELECT COUNT(*) AS total_updates
-    FROM public.updates, time_bounds tb
-    WHERE created_at >= tb.global_start
+  update_stats as (
+    select count(*) as total_updates
+    from public.updates, time_bounds tb
+    where created_at >= tb.global_start
   ),
-  loyal_readers AS (
-    SELECT 
-      (array_agg(reader_name ORDER BY created_at ASC) FILTER (WHERE reader_name IS NOT NULL))[1] AS reader_name,
+  loyal_readers as (
+    select
+      (array_agg(reader_name order by created_at asc) filter (where reader_name is not null))[1] as reader_name,
       reader_email,
-      COUNT(*) AS response_count
-    FROM public.responses, time_bounds tb
-    WHERE created_at >= tb.leaderboard_start
-    GROUP BY reader_email
-    HAVING (p_reader_type = 'all'
-            OR (p_reader_type = 'named' AND (array_agg(reader_name ORDER BY created_at ASC) FILTER (WHERE reader_name IS NOT NULL))[1] IS NOT NULL)
-            OR (p_reader_type = 'anonymous' AND (array_agg(reader_name ORDER BY created_at ASC) FILTER (WHERE reader_name IS NOT NULL))[1] IS NULL))
-    ORDER BY response_count DESC
-    LIMIT 20
+      count(*) as response_count
+    from public.responses, time_bounds tb
+    where created_at >= tb.leaderboard_start
+    group by reader_email
+    having (p_reader_type = 'all'
+            or (p_reader_type = 'named' and (array_agg(reader_name order by created_at asc) filter (where reader_name is not null))[1] is not null)
+            or (p_reader_type = 'anonymous' and (array_agg(reader_name order by created_at asc) filter (where reader_name is not null))[1] is null))
+    order by response_count desc
+    limit 20
   )
-  SELECT json_build_object(
-    'total_questions', (SELECT total_questions FROM question_stats),
-    'active_questions', (SELECT active_questions FROM question_stats),
-    'unique_readers', (SELECT unique_readers FROM response_stats),
-    'published_replies', (SELECT published_replies FROM response_stats),
-    'pending_replies', (SELECT pending_replies FROM response_stats),
-    'total_updates', (SELECT total_updates FROM update_stats),
-    'loyal_readers', coalesce((SELECT json_agg(row_to_json(loyal_readers)) FROM loyal_readers), '[]'::json)
-  );
+  select json_build_object(
+    'total_questions', (select total_questions from question_stats),
+    'active_questions', (select active_questions from question_stats),
+    'unique_readers', (select unique_readers from response_stats),
+    'published_replies', (select published_replies from response_stats),
+    'pending_replies', (select pending_replies from response_stats),
+    'total_updates', (select total_updates from update_stats),
+    'loyal_readers', coalesce((select json_agg(row_to_json(loyal_readers)) from loyal_readers), '[]'::json)
+  ) into v_result;
+
+  return v_result;
+end;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.get_admin_overview_stats(text, text, text, text) TO authenticated;
+revoke all on function public.get_admin_overview_stats(text, text, text, text) from public;
+grant execute on function public.get_admin_overview_stats(text, text, text, text) to authenticated;
 
 -- ============================================================================
 -- ADMIN: READER HISTORY LOOKUP
 -- ============================================================================
 -- Returns the complete chronological history of a specific reader by their email
--- address, spanning across all questions. Restricted to authenticated admins.
+-- address, spanning across all questions. Restricted to admins via is_admin().
 
-DROP FUNCTION IF EXISTS public.get_reader_history(text);
-CREATE OR REPLACE FUNCTION public.get_reader_history(p_email text)
-RETURNS TABLE (
+drop function if exists public.get_reader_history(text);
+create or replace function public.get_reader_history(p_email text)
+returns table (
   response_id uuid,
   question_slug text,
   question_text text,
@@ -691,26 +759,34 @@ RETURNS TABLE (
   created_at timestamptz,
   replied_at timestamptz
 )
-LANGUAGE sql
-SECURITY DEFINER
-SET search_path = public
-STABLE
-AS $$
-  SELECT 
-    r.id AS response_id,
-    q.slug AS question_slug,
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    r.id as response_id,
+    q.slug as question_slug,
     q.question_text,
     r.message,
     r.reply_text,
     r.created_at,
     r.replied_at
-  FROM public.responses r
-  JOIN public.questions q ON q.id = r.question_id
-  WHERE lower(r.reader_email) = lower(p_email)
-  ORDER BY r.created_at ASC;
+  from public.responses r
+  join public.questions q on q.id = r.question_id
+  where lower(r.reader_email) = lower(p_email)
+  order by r.created_at asc;
+end;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.get_reader_history(text) TO authenticated;
+revoke all on function public.get_reader_history(text) from public;
+grant execute on function public.get_reader_history(text) to authenticated;
 
 -- ============================================================================
 -- PUSH NOTIFICATIONS
@@ -738,3 +814,421 @@ create policy "anon can insert their own subscriptions"
   for insert
   to anon, authenticated
   with check (true);
+
+-- ============================================================================
+-- PHASE 2 (GROUPS): COMMUNITY PROFILES, GROUP THREADS & GROUP MESSAGES
+-- ============================================================================
+
+create table if not exists public.community_profiles (
+  user_id      uuid primary key references auth.users(id) on delete cascade,
+  nickname     text not null,
+  avatar_color text not null default '#128C7E',
+  is_banned    boolean not null default false,
+  muted_until  timestamptz,
+  created_at   timestamptz not null default now()
+);
+
+create unique index if not exists community_profiles_nickname_unique_idx
+  on public.community_profiles (lower(regexp_replace(btrim(nickname), '\s+', ' ', 'g')));
+
+create or replace function public.validate_community_profile_nickname()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_clean text;
+  v_compact text;
+  v_target_is_admin boolean;
+begin
+  v_clean := regexp_replace(
+    coalesce(NEW.nickname, ''),
+    E'[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]',
+    '',
+    'g'
+  );
+  v_clean := btrim(regexp_replace(v_clean, '\s+', ' ', 'g'));
+
+  if char_length(v_clean) < 2 or char_length(v_clean) > 24 then
+    raise exception 'Nickname must be between 2 and 24 characters.';
+  end if;
+
+  NEW.nickname := v_clean;
+
+  v_target_is_admin := public.is_admin() or exists (
+    select 1 from public.admin_users a where a.user_id = NEW.user_id
+  );
+
+  if not v_target_is_admin then
+    v_compact := lower(regexp_replace(v_clean, '[\s._\-]+', '', 'g'));
+
+    if v_compact ~ '^(admin|administrator|mod|moderator|staff|official|system|support|owner|unb)([0-9]*)$'
+       or v_compact like '%urdunovelbank%'
+       or v_compact like '%اردوناولبینک%'
+       or v_compact like '%ایڈمن%'
+       or v_compact in ('channel', 'bot', 'منتظم', 'آفیشل', 'انتظامیہ') then
+      raise exception 'This nickname is reserved and cannot be used.';
+    end if;
+  end if;
+
+  return NEW;
+end;
+$$;
+
+drop trigger if exists tr_validate_community_profile on public.community_profiles;
+create trigger tr_validate_community_profile
+  before insert or update on public.community_profiles
+  for each row
+  execute function public.validate_community_profile_nickname();
+
+alter table public.community_profiles enable row level security;
+
+drop policy if exists "public can view community profiles" on public.community_profiles;
+create policy "public can view community profiles"
+  on public.community_profiles
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "authenticated can create own profile once" on public.community_profiles;
+create policy "authenticated can create own profile once"
+  on public.community_profiles
+  for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and is_banned = false
+    and muted_until is null
+  );
+
+drop policy if exists "admin can update community profiles" on public.community_profiles;
+create policy "admin can update community profiles"
+  on public.community_profiles
+  for update
+  to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+drop policy if exists "admin can delete community profiles" on public.community_profiles;
+create policy "admin can delete community profiles"
+  on public.community_profiles
+  for delete
+  to authenticated
+  using (public.is_admin());
+
+-- Ensure any seeded admins automatically have a default profile
+insert into public.community_profiles (user_id, nickname, avatar_color)
+select a.user_id, 'Urdu Novel Bank', '#075E54'
+from public.admin_users a
+on conflict do nothing;
+
+create table if not exists public.group_threads (
+  id                   uuid primary key default gen_random_uuid(),
+  slug                 text not null unique,
+  title                text not null,
+  description          text,
+  icon_emoji           text,
+  is_active            boolean not null default true,
+  is_locked            boolean not null default false,
+  is_pinned            boolean not null default false,
+  pinned_at            timestamptz,
+  slow_mode_seconds    integer not null default 0 check (slow_mode_seconds between 0 and 3600),
+  message_count        integer not null default 0,
+  last_message_at      timestamptz,
+  last_message_preview text,
+  created_at           timestamptz not null default now()
+);
+
+create index if not exists group_threads_sort_idx
+  on public.group_threads (is_pinned desc, pinned_at desc nulls last, last_message_at desc nulls last, created_at desc);
+
+drop trigger if exists enforce_max_pinned_group_threads on public.group_threads;
+create trigger enforce_max_pinned_group_threads
+  before insert or update on public.group_threads
+  for each row execute function public.enforce_max_pinned();
+
+alter table public.group_threads enable row level security;
+
+drop policy if exists "public can view active group threads" on public.group_threads;
+create policy "public can view active group threads"
+  on public.group_threads
+  for select
+  to anon, authenticated
+  using (is_active = true or public.is_admin());
+
+drop policy if exists "admin can insert group threads" on public.group_threads;
+create policy "admin can insert group threads"
+  on public.group_threads
+  for insert
+  to authenticated
+  with check (public.is_admin());
+
+drop policy if exists "admin can update group threads" on public.group_threads;
+create policy "admin can update group threads"
+  on public.group_threads
+  for update
+  to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+drop policy if exists "admin can delete group threads" on public.group_threads;
+create policy "admin can delete group threads"
+  on public.group_threads
+  for delete
+  to authenticated
+  using (public.is_admin());
+
+create table if not exists public.group_messages (
+  id               uuid primary key default gen_random_uuid(),
+  thread_id        uuid not null references public.group_threads(id) on delete cascade,
+  user_id          uuid not null references public.community_profiles(user_id) on delete cascade,
+  reply_to_id      uuid references public.group_messages(id) on delete set null,
+  has_reply_parent boolean not null default false,
+  body             text not null check (char_length(btrim(body)) between 1 and 2000),
+  is_admin_post    boolean not null default false,
+  created_at       timestamptz not null default now()
+);
+
+create index if not exists group_messages_thread_cursor_idx
+  on public.group_messages (thread_id, created_at desc, id desc);
+
+create index if not exists group_messages_slow_mode_idx
+  on public.group_messages (user_id, thread_id, created_at desc);
+
+create index if not exists group_messages_reply_to_idx
+  on public.group_messages (reply_to_id);
+
+alter table public.group_messages replica identity full;
+
+create or replace function public.before_insert_group_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean;
+  v_slow_mode integer;
+  v_is_active boolean;
+  v_is_locked boolean;
+  v_is_banned boolean;
+  v_muted_until timestamptz;
+  v_cooldown integer;
+  v_last_msg_at timestamptz;
+  v_remaining integer;
+begin
+  v_is_admin := public.is_admin();
+
+  NEW.is_admin_post := v_is_admin;
+  NEW.created_at := now();
+  NEW.has_reply_parent := (NEW.reply_to_id is not null);
+
+  NEW.body := replace(replace(coalesce(NEW.body, ''), E'\r\n', E'\n'), E'\r', E'\n');
+  NEW.body := btrim(regexp_replace(NEW.body, E'\n{4,}', E'\n\n\n', 'g'));
+
+  if char_length(NEW.body) < 1 then
+    raise exception 'Message cannot be empty.';
+  end if;
+
+  if not v_is_admin then
+    select t.slow_mode_seconds, t.is_active, t.is_locked
+    into v_slow_mode, v_is_active, v_is_locked
+    from public.group_threads t
+    where t.id = NEW.thread_id;
+
+    select p.is_banned, p.muted_until
+    into v_is_banned, v_muted_until
+    from public.community_profiles p
+    where p.user_id = NEW.user_id;
+
+    if coalesce(v_is_active, false) = true
+       and coalesce(v_is_locked, false) = false
+       and coalesce(v_is_banned, true) = false
+       and (v_muted_until is null or v_muted_until <= NEW.created_at) then
+
+      perform pg_advisory_xact_lock(hashtext(NEW.user_id::text || ':' || NEW.thread_id::text));
+
+      v_cooldown := greatest(coalesce(v_slow_mode, 0), 2);
+
+      select m.created_at
+      into v_last_msg_at
+      from public.group_messages m
+      where m.user_id = NEW.user_id
+        and m.thread_id = NEW.thread_id
+      order by m.created_at desc
+      limit 1;
+
+      if v_last_msg_at is not null
+         and v_last_msg_at + make_interval(secs => v_cooldown) > NEW.created_at then
+        v_remaining := greatest(
+          1,
+          ceil(extract(epoch from (v_last_msg_at + make_interval(secs => v_cooldown) - NEW.created_at)))::integer
+        );
+        raise exception 'SLOW_MODE:%', v_remaining using errcode = 'P0001';
+      end if;
+    end if;
+  end if;
+
+  return NEW;
+end;
+$$;
+
+drop trigger if exists tr_before_insert_group_message on public.group_messages;
+create trigger tr_before_insert_group_message
+  before insert on public.group_messages
+  for each row
+  execute function public.before_insert_group_message();
+
+create or replace function public.sync_group_thread_stats()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_thread_id uuid;
+  v_count integer;
+  v_last_at timestamptz;
+  v_raw_body text;
+  v_last_preview text;
+begin
+  v_thread_id := case when TG_OP = 'DELETE' then OLD.thread_id else NEW.thread_id end;
+
+  if TG_OP = 'INSERT' then
+    v_raw_body := regexp_replace(btrim(NEW.body), '\s+', ' ', 'g');
+    v_last_preview := case
+      when char_length(v_raw_body) > 90 then left(v_raw_body, 87) || '...'
+      else v_raw_body
+    end;
+
+    update public.group_threads
+    set
+      message_count = message_count + 1,
+      last_message_at = NEW.created_at,
+      last_message_preview = v_last_preview
+    where id = v_thread_id;
+
+  elsif TG_OP = 'DELETE' then
+    if not exists (select 1 from public.group_threads where id = v_thread_id) then
+      return null;
+    end if;
+
+    select count(*)::integer
+    into v_count
+    from public.group_messages
+    where thread_id = v_thread_id;
+
+    select m.created_at, regexp_replace(btrim(m.body), '\s+', ' ', 'g')
+    into v_last_at, v_raw_body
+    from public.group_messages m
+    where m.thread_id = v_thread_id
+    order by m.created_at desc, m.id desc
+    limit 1;
+
+    if v_raw_body is not null then
+      v_last_preview := case
+        when char_length(v_raw_body) > 90 then left(v_raw_body, 87) || '...'
+        else v_raw_body
+      end;
+    else
+      v_last_preview := null;
+    end if;
+
+    update public.group_threads
+    set
+      message_count = coalesce(v_count, 0),
+      last_message_at = v_last_at,
+      last_message_preview = v_last_preview
+    where id = v_thread_id;
+  end if;
+
+  return null;
+end;
+$$;
+
+drop trigger if exists tr_sync_group_thread_stats on public.group_messages;
+create trigger tr_sync_group_thread_stats
+  after insert or delete on public.group_messages
+  for each row
+  execute function public.sync_group_thread_stats();
+
+alter table public.group_messages enable row level security;
+
+drop policy if exists "public can view messages in active threads" on public.group_messages;
+create policy "public can view messages in active threads"
+  on public.group_messages
+  for select
+  to anon, authenticated
+  using (
+    exists (
+      select 1
+      from public.group_threads t
+      where t.id = thread_id
+        and (t.is_active = true or public.is_admin())
+    )
+  );
+
+drop policy if exists "readers can post messages in open threads" on public.group_messages;
+create policy "readers can post messages in open threads"
+  on public.group_messages
+  for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.community_profiles p
+      where p.user_id = auth.uid()
+        and p.is_banned = false
+        and (p.muted_until is null or p.muted_until <= now())
+    )
+    and exists (
+      select 1
+      from public.group_threads t
+      where t.id = thread_id
+        and (t.is_active = true or public.is_admin())
+        and (t.is_locked = false or public.is_admin())
+    )
+    and (
+      reply_to_id is null
+      or exists (
+        select 1
+        from public.group_messages parent_msg
+        where parent_msg.id = reply_to_id
+          and parent_msg.thread_id = group_messages.thread_id
+      )
+    )
+  );
+
+drop policy if exists "users can delete own messages and admin can delete any" on public.group_messages;
+create policy "users can delete own messages and admin can delete any"
+  on public.group_messages
+  for delete
+  to authenticated
+  using (
+    public.is_admin()
+    or (
+      auth.uid() = user_id
+      and exists (
+        select 1
+        from public.community_profiles p
+        where p.user_id = auth.uid()
+          and p.is_banned = false
+      )
+    )
+  );
+
+do $$
+begin
+  alter publication supabase_realtime add table public.group_threads;
+exception
+  when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.group_messages;
+exception
+  when duplicate_object then null;
+end $$;
