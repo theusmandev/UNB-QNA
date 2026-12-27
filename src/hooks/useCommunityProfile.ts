@@ -158,17 +158,33 @@ export function useCommunityProfile() {
       return { blockedByWebView: true as const, error: null }
     }
 
-    const redirectTo = window.location.origin + window.location.pathname + window.location.search
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo },
-    })
-
-    if (error) {
-      setOauthError(error.message || 'Could not start Google sign-in. Please try again.')
+    try {
+      sessionStorage.setItem('unb_oauth_return_to', '/?tab=groups')
+    } catch {
+      // Ignore storage errors in restricted environments
     }
 
-    return { blockedByWebView: false as const, error }
+    const redirectTo = window.location.origin + window.location.pathname + window.location.search
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo, skipBrowserRedirect: true },
+    })
+
+    if (error || !data?.url) {
+      try {
+        sessionStorage.removeItem('unb_oauth_return_to')
+      } catch {
+        // Ignore storage errors
+      }
+      setOauthError(error?.message || 'Could not start Google sign-in. Please try again.')
+      return {
+        blockedByWebView: false as const,
+        error: error ?? new Error('Missing OAuth redirect URL'),
+      }
+    }
+
+    window.location.replace(data.url)
+    return { blockedByWebView: false as const, error: null }
   }, [isInAppWebView])
 
   const createProfile = useCallback(

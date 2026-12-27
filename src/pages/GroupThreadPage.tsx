@@ -196,6 +196,86 @@ export default function GroupThreadPage() {
     }
   }, [authLoading, user, profileLoading, profile])
 
+  // Guard Android/browser Back button after returning from external Google OAuth redirect
+  useEffect(() => {
+    if (authLoading) return
+
+    let hasPendingReturn = false
+    try {
+      hasPendingReturn = Boolean(sessionStorage.getItem('unb_oauth_return_to'))
+    } catch {
+      return
+    }
+    if (!hasPendingReturn) return
+
+    let disposed = false
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
+    let listenersAttached = false
+
+    const isCallbackUrlPending = () =>
+      window.location.search.includes('code=') || window.location.hash.includes('access_token=')
+
+    const handleFirstUserGesture = () => {
+      if (listenersAttached) {
+        window.removeEventListener('pointerdown', handleFirstUserGesture, true)
+        window.removeEventListener('keydown', handleFirstUserGesture, true)
+        listenersAttached = false
+      }
+
+      if (isCallbackUrlPending()) return
+
+      let returnTo = '/?tab=groups'
+      try {
+        const stored = sessionStorage.getItem('unb_oauth_return_to')
+        if (!stored) return
+        returnTo = stored || '/?tab=groups'
+        sessionStorage.removeItem('unb_oauth_return_to')
+      } catch {
+        return
+      }
+
+      if (window.history.state?.unbOAuthGuarded === true) return
+
+      const currentUrl = window.location.pathname + window.location.search + window.location.hash
+      const baseIdx = typeof window.history.state?.idx === 'number' ? window.history.state.idx : 0
+      const stamp = Date.now()
+
+      window.history.replaceState({ usr: null, key: `unb-home-${stamp}`, idx: baseIdx }, '', returnTo)
+      window.history.pushState(
+        { usr: null, key: `unb-thread-${stamp}`, idx: baseIdx + 1, unbOAuthGuarded: true },
+        '',
+        currentUrl
+      )
+    }
+
+    const attachWhenReady = (attemptsLeft: number) => {
+      if (disposed) return
+      if (isCallbackUrlPending()) {
+        if (attemptsLeft > 0) {
+          pollTimer = setTimeout(() => attachWhenReady(attemptsLeft - 1), 50)
+        }
+        return
+      }
+      if (!listenersAttached) {
+        listenersAttached = true
+        window.addEventListener('pointerdown', handleFirstUserGesture, { capture: true, once: true })
+        window.addEventListener('keydown', handleFirstUserGesture, { capture: true, once: true })
+      }
+    }
+
+    attachWhenReady(40)
+
+    return () => {
+      disposed = true
+      if (pollTimer) clearTimeout(pollTimer)
+      if (listenersAttached) {
+        window.removeEventListener('pointerdown', handleFirstUserGesture, true)
+        window.removeEventListener('keydown', handleFirstUserGesture, true)
+        listenersAttached = false
+      }
+    }
+  }, [authLoading, user?.id])
+
   // Slow-mode countdown ticker
   useEffect(() => {
     if (cooldownSeconds <= 0) return
