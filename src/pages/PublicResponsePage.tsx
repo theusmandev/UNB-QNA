@@ -32,8 +32,42 @@ export default function PublicResponsePage() {
   const isNearBottomRef = useRef(true)
   const forceScrollRef = useRef(false)
   const [unreadCount, setUnreadCount] = useState(0)
+  const [activeReactionPopover, setActiveReactionPopover] = useState<{
+    messageId: string
+    mode: 'picker' | 'breakdown'
+  } | null>(null)
   const prevFeedLength = useRef(0)
   const prevPendingLength = useRef(0)
+
+  // Close open reaction picker or breakdown popover on outside tap or Escape
+  useEffect(() => {
+    if (!activeReactionPopover) return
+
+    function handlePointerDown(e: PointerEvent) {
+      const target = e.target as HTMLElement | null
+      if (
+        target?.closest('[data-reaction-picker]') ||
+        target?.closest('[data-reaction-breakdown]') ||
+        target?.closest('[data-reaction-trigger]')
+      ) {
+        return
+      }
+      setActiveReactionPopover(null)
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setActiveReactionPopover(null)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activeReactionPopover])
 
   function handleScroll() {
     if (!scrollContainerRef.current) return
@@ -111,6 +145,7 @@ export default function PublicResponsePage() {
   }, [loadReactions])
 
   useEffect(() => {
+    setActiveReactionPopover(null)
     load()
     const interval = setInterval(load, 10000)
     
@@ -369,6 +404,34 @@ export default function PublicResponsePage() {
                 timestamp={item.replied_at}
                 reactions={item.reactions}
                 myReactions={item.id ? myReactions[item.id] : []}
+                isPickerOpen={
+                  Boolean(
+                    item.id &&
+                      activeReactionPopover?.messageId === item.id &&
+                      activeReactionPopover.mode === 'picker'
+                  )
+                }
+                isBreakdownOpen={
+                  Boolean(
+                    item.id &&
+                      activeReactionPopover?.messageId === item.id &&
+                      activeReactionPopover.mode === 'breakdown'
+                  )
+                }
+                onTogglePicker={(msgId) =>
+                  setActiveReactionPopover((curr) =>
+                    curr?.messageId === msgId && curr.mode === 'picker'
+                      ? null
+                      : { messageId: msgId, mode: 'picker' }
+                  )
+                }
+                onToggleBreakdown={(msgId) =>
+                  setActiveReactionPopover((curr) =>
+                    curr?.messageId === msgId && curr.mode === 'breakdown'
+                      ? null
+                      : { messageId: msgId, mode: 'breakdown' }
+                  )
+                }
                 onReact={handleReact}
               />
             </div>
