@@ -10,6 +10,7 @@ Incremental, idempotent SQL migrations applied in the Supabase Dashboard SQL Edi
 | 002 | `002_fix_group_messages_insert_rls.sql` | Adds `public.is_valid_group_reply(uuid, uuid)` `SECURITY DEFINER` helper to fix RLS recursion on `group_messages` `INSERT`. |
 | 003 | `003_enable_community_profiles_realtime.sql` | Idempotently adds `public.community_profiles` to `supabase_realtime` for live Mute / Unmute / Ban / Unban / Rename updates. |
 | 004 | `004_group_message_reactions.sql` | Adds `group_messages.reaction_counts`, `group_message_reactions` (`❤️`, `👍`, `😂`, `😮`, `👏`), `can_react_to_group_message(uuid)`, RLS policies, and `tr_sync_group_message_reaction_counts`. |
+| 005 | `005_reader_profile_self_edit.sql` | Ensures `tr_validate_community_profile` fires on `INSERT OR UPDATE` and adds `public.update_my_community_profile(text, text)` RPC for reader display name & color self-edits. |
 
 ## Convention for All Future SQL Changes
 

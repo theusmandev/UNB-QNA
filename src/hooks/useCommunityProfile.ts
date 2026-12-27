@@ -11,18 +11,33 @@ export function detectInAppWebView(): boolean {
 }
 
 function mapProfileError(err: { code?: string; message?: string } | null): string {
-  if (!err) return 'Could not save your nickname. Please try again.'
+  if (!err) return 'Could not save your display name. Please try again.'
   const msg = (err.message || '').toLowerCase()
   if (err.code === '23505' || msg.includes('duplicate key') || msg.includes('unique')) {
-    return 'That nickname is already taken. Please choose another one.'
+    return 'That display name is already taken. Please choose another one.'
   }
   if (msg.includes('reserved')) {
-    return 'This nickname is reserved and cannot be used.'
+    return 'This display name is reserved and cannot be used.'
   }
   if (msg.includes('between 2 and 24')) {
-    return 'Nickname must be between 2 and 24 characters.'
+    return 'Display name must be between 2 and 24 characters.'
   }
-  return err.message || 'Could not save your nickname. Please try again.'
+  if (msg.includes('profile_muted')) {
+    return 'You cannot edit your profile while muted.'
+  }
+  if (msg.includes('profile_banned')) {
+    return 'Your account is banned from editing profile settings.'
+  }
+  if (msg.includes('profile_not_found')) {
+    return 'Your profile could not be found. Please refresh and try again.'
+  }
+  if (msg.includes('not_authenticated')) {
+    return 'Please sign in with Google first.'
+  }
+  if (msg.includes('invalid_avatar_color')) {
+    return 'Please choose a valid badge color.'
+  }
+  return err.message || 'Could not save your display name. Please try again.'
 }
 
 export function useCommunityProfile() {
@@ -183,6 +198,30 @@ export function useCommunityProfile() {
     [user?.id]
   )
 
+  const updateProfile = useCallback(
+    async (nickname: string, avatarColor: string): Promise<{ profile: CommunityProfile | null; error: string | null }> => {
+      if (!user?.id) {
+        return { profile: null, error: 'Please sign in with Google first.' }
+      }
+
+      const { data, error } = await supabase
+        .rpc('update_my_community_profile', {
+          p_nickname: nickname.trim(),
+          p_avatar_color: avatarColor,
+        })
+        .single()
+
+      if (error || !data) {
+        return { profile: null, error: mapProfileError(error) }
+      }
+
+      const updated = data as CommunityProfile
+      setProfile(updated)
+      return { profile: updated, error: null }
+    },
+    [user?.id]
+  )
+
   const isBanned = Boolean(profile?.is_banned)
   const isMuted = Boolean(profile?.muted_until && new Date(profile.muted_until).getTime() > nowTick)
 
@@ -201,6 +240,7 @@ export function useCommunityProfile() {
     oauthError,
     signInWithGoogle,
     createProfile,
+    updateProfile,
     refreshProfile,
     signOut,
   }

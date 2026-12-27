@@ -56,6 +56,7 @@ export default function GroupThreadPage() {
     oauthError,
     signInWithGoogle,
     createProfile,
+    updateProfile,
     refreshProfile,
     signOut,
   } = useCommunityProfile()
@@ -77,6 +78,7 @@ export default function GroupThreadPage() {
   const quotedParentsRef = useRef<Record<string, GroupMessage>>({})
 
   const [showNicknameModal, setShowNicknameModal] = useState(false)
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false)
   const autoOpenedNicknameRef = useRef(false)
   const [showProfileMenu, setShowProfileMenu] = useState(false)
 
@@ -178,7 +180,7 @@ export default function GroupThreadPage() {
     }
   }, [profile])
 
-  // Auto-open one-time nickname modal right after Google OAuth sign-in if user has no profile yet
+  // Auto-open display name modal right after Google OAuth sign-in if user has no profile yet
   useEffect(() => {
     if (!authLoading && user && !profileLoading && !profile && !autoOpenedNicknameRef.current) {
       autoOpenedNicknameRef.current = true
@@ -187,6 +189,7 @@ export default function GroupThreadPage() {
     if (!user) {
       autoOpenedNicknameRef.current = false
       setShowNicknameModal(false)
+      setShowEditProfileModal(false)
     }
   }, [authLoading, user, profileLoading, profile])
 
@@ -880,6 +883,18 @@ export default function GroupThreadPage() {
   const descRtl = isRtlFirst(threadDesc)
   const descUrdu = isUrdu(threadDesc)
 
+  const canEditProfile = Boolean(profile && (isAdmin || (!isBanned && !isMuted)))
+
+  async function handleEditProfile(nickname: string, avatarColor: string) {
+    const res = await updateProfile(nickname, avatarColor)
+    if (!res.error && res.profile) {
+      profilesRef.current = { ...profilesRef.current, [res.profile.user_id]: res.profile }
+      setProfilesById((prev) => ({ ...prev, [res.profile!.user_id]: res.profile! }))
+      setShowEditProfileModal(false)
+    }
+    return res
+  }
+
   const profileMenuButton = user ? (
     <div className="relative flex-none">
       <button
@@ -904,7 +919,7 @@ export default function GroupThreadPage() {
             <div className="border-b border-black/5 pb-2">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-sm font-semibold">
-                  {profile?.nickname || 'No nickname yet'}
+                  {profile?.nickname || 'No display name yet'}
                 </span>
                 {isAdmin && (
                   <span className="rounded-full bg-wa-teal px-1.5 py-0.5 text-[9px] font-semibold text-white">
@@ -913,11 +928,28 @@ export default function GroupThreadPage() {
                 )}
               </div>
               <p className="mt-0.5 text-[11px] text-wa-muted">
-                {profile ? 'Public pen name' : 'Finish setup to join chat'}
+                {profile ? 'Display name' : 'Finish setup to join chat'}
               </p>
             </div>
 
-            {!profile && (
+            {profile ? (
+              <button
+                type="button"
+                disabled={!canEditProfile}
+                onClick={() => {
+                  setShowProfileMenu(false)
+                  setShowEditProfileModal(true)
+                }}
+                className="mt-2 w-full rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-wa-ink hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <span>Edit profile</span>
+                {!canEditProfile && (
+                  <span className="mt-0.5 block text-[10px] font-normal text-wa-muted">
+                    {isBanned ? 'Unavailable while banned' : 'Unavailable while muted'}
+                  </span>
+                )}
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => {
@@ -926,7 +958,7 @@ export default function GroupThreadPage() {
                 }}
                 className="mt-2 w-full rounded-lg bg-wa-teal/10 px-2.5 py-1.5 text-left text-xs font-semibold text-wa-teal hover:bg-wa-teal/15"
               >
-                Set nickname
+                Set display name
               </button>
             )}
 
@@ -1293,9 +1325,20 @@ export default function GroupThreadPage() {
 
       {showNicknameModal && user && !profile && (
         <GroupNicknameModal
+          mode="create"
           onCreate={createProfile}
           onCancel={() => setShowNicknameModal(false)}
           onSignOut={signOut}
+        />
+      )}
+
+      {showEditProfileModal && user && profile && (
+        <GroupNicknameModal
+          mode="edit"
+          initialNickname={profile.nickname}
+          initialAvatarColor={profile.avatar_color}
+          onCreate={handleEditProfile}
+          onCancel={() => setShowEditProfileModal(false)}
         />
       )}
     </div>

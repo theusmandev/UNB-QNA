@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { isRtlFirst, isUrdu } from '../lib/isUrdu'
 import type { CommunityProfile } from '../types'
 
@@ -16,17 +16,39 @@ const AVATAR_COLORS = [
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
 
 interface GroupNicknameModalProps {
+  mode?: 'create' | 'edit'
+  initialNickname?: string
+  initialAvatarColor?: string
   onCreate: (nickname: string, avatarColor: string) => Promise<{ profile: CommunityProfile | null; error: string | null }>
   onCancel: () => void
   onSignOut?: () => Promise<void> | void
 }
 
-export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: GroupNicknameModalProps) {
-  // Privacy guarantee: always starts empty — never pre-filled from Google email or full_name
-  const [nickname, setNickname] = useState('')
-  const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0])
+export default function GroupNicknameModal({
+  mode = 'create',
+  initialNickname = '',
+  initialAvatarColor = AVATAR_COLORS[0],
+  onCreate,
+  onCancel,
+  onSignOut,
+}: GroupNicknameModalProps) {
+  const isEdit = mode === 'edit'
+  // Privacy guarantee: in create mode, always starts empty — never pre-filled from Google email or full_name
+  const [nickname, setNickname] = useState(isEdit ? initialNickname : '')
+  const [avatarColor, setAvatarColor] = useState(isEdit ? initialAvatarColor || AVATAR_COLORS[0] : AVATAR_COLORS[0])
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (mode === 'edit') {
+      setNickname(initialNickname)
+      setAvatarColor(initialAvatarColor || AVATAR_COLORS[0])
+    } else {
+      setNickname('')
+      setAvatarColor(AVATAR_COLORS[0])
+    }
+    setError(null)
+  }, [mode, initialNickname, initialAvatarColor])
 
   const cleanedPreview = nickname.replace(ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim()
   const previewRtl = isRtlFirst(cleanedPreview)
@@ -38,17 +60,17 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
 
     const clean = nickname.replace(ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim()
     if (clean.length < 2 || clean.length > 24) {
-      setError('Nickname must be between 2 and 24 characters.')
+      setError('Display name must be between 2 and 24 characters.')
       return
     }
 
     setSubmitting(true)
     setError(null)
-    const { error: createErr } = await onCreate(clean, avatarColor)
+    const { error: submitErr } = await onCreate(clean, avatarColor)
     setSubmitting(false)
 
-    if (createErr) {
-      setError(createErr)
+    if (submitErr) {
+      setError(submitErr)
     }
   }
 
@@ -60,9 +82,13 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
       >
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-wa-ink">Choose your Display Name</h2>
+            <h2 className="text-base font-semibold text-wa-ink">
+              {isEdit ? 'Edit your Display Name' : 'Choose your Display Name'}
+            </h2>
             <p className="mt-1 text-xs leading-relaxed text-wa-muted">
-              Set a one-time display name to participate in group discussions.
+              {isEdit
+                ? 'Update how your name and color appear in group discussions.'
+                : 'Pick a display name to join group discussions. You can edit it anytime.'}
             </p>
           </div>
           <button
@@ -77,9 +103,11 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
           </button>
         </div>
 
-        <div className="mt-3 rounded-lg border border-wa-teal/20 bg-wa-teal/5 px-3 py-2 text-[11.5px] leading-relaxed text-wa-ink">
-          <span className="font-semibold text-wa-teal">Privacy protected:</span> Your Google name and email stay strictly private and are never visible to other readers.
-        </div>
+        {!isEdit && (
+          <div className="mt-3 rounded-lg border border-wa-teal/20 bg-wa-teal/5 px-3 py-2 text-[11.5px] leading-relaxed text-wa-ink">
+            <span className="font-semibold text-wa-teal">Privacy protected:</span> Your Google name and email stay strictly private and are never visible to other readers.
+          </div>
+        )}
 
         {/* Live preview */}
         <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-gray-50 px-3 py-2.5 border border-black/5">
@@ -97,7 +125,7 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
             >
               {cleanedPreview || 'Your Display Name'}
             </p>
-            <p className="text-[10px] text-wa-muted">Preview in group chat · One-time setup</p>
+            <p className="text-[10px] text-wa-muted">Preview in group chat</p>
           </div>
         </div>
 
@@ -154,11 +182,11 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
             disabled={submitting || cleanedPreview.length < 2}
             className="flex-1 rounded-lg bg-wa-teal py-2.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50"
           >
-            {submitting ? 'Saving…' : 'Save & Join'}
+            {submitting ? 'Saving…' : isEdit ? 'Save changes' : 'Save & Join'}
           </button>
         </div>
 
-        {onSignOut && (
+        {!isEdit && onSignOut && (
           <div className="mt-3 text-center">
             <button
               type="button"
