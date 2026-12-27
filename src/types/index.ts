@@ -105,6 +105,8 @@ export interface GroupThread {
   created_at: string
 }
 
+export const GROUP_REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '👏'] as const
+
 export interface GroupMessage {
   id: string
   thread_id: string
@@ -113,5 +115,6 @@ export interface GroupMessage {
   has_reply_parent: boolean
   body: string
   is_admin_post: boolean
+  reaction_counts?: Record<string, number>
   created_at: string
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { isRtlFirst, isUrdu } from '../lib/isUrdu'
 import { linkify } from '../lib/linkify'
+import { GROUP_REACTION_EMOJIS } from '../types'
 import type { CommunityProfile, GroupMessage } from '../types'
 
 const MUTE_PRESETS = [
@@ -17,9 +18,14 @@ interface GroupMessageBubbleProps {
   replyTarget?: GroupMessage | null
   replyTargetProfile?: CommunityProfile
   canReply: boolean
+  canReact: boolean
   canDelete: boolean
   showModControls?: boolean
   isHighlighted?: boolean
+  myReaction?: string
+  isPickerOpen: boolean
+  onTogglePicker: (messageId: string) => void
+  onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: GroupMessage) => void
   onDelete: (messageId: string) => Promise<void> | void
   onMuteUser?: (userId: string, minutes: number) => Promise<void> | void
@@ -43,9 +49,14 @@ export default function GroupMessageBubble({
   replyTarget,
   replyTargetProfile,
   canReply,
+  canReact,
   canDelete,
   showModControls = false,
   isHighlighted = false,
+  myReaction,
+  isPickerOpen,
+  onTogglePicker,
+  onToggleReaction,
   onReply,
   onDelete,
   onMuteUser,
@@ -71,6 +82,15 @@ export default function GroupMessageBubble({
   const isLong = message.body.length > CHARACTER_LIMIT
   const shouldTruncate = isLong && !isExpanded
   const displayText = shouldTruncate ? message.body.slice(0, CHARACTER_LIMIT) + '...' : message.body
+
+  const reactionEntries = Object.entries(message.reaction_counts ?? {})
+    .filter(([, count]) => typeof count === 'number' && count > 0)
+    .sort(([emojiA, countA], [emojiB, countB]) => {
+      if (countB !== countA) return countB - countA
+      const idxA = GROUP_REACTION_EMOJIS.indexOf(emojiA as (typeof GROUP_REACTION_EMOJIS)[number])
+      const idxB = GROUP_REACTION_EMOJIS.indexOf(emojiB as (typeof GROUP_REACTION_EMOJIS)[number])
+      return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB)
+    })
 
   // Signature Admin bubble accent derived strictly from server-set is_admin_post
   let bubbleColor = isOwn ? 'bg-wa-outgoing' : 'bg-wa-incoming'
@@ -253,8 +273,39 @@ export default function GroupMessageBubble({
           </button>
         )}
 
-        {/* Footer row: compact actions + timestamp */}
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+        {/* Footer row: compact actions + timestamp + floating reaction picker */}
+        <div className="relative mt-1.5 flex flex-wrap items-center justify-between gap-2">
+          {isPickerOpen && canReact && (
+            <div
+              data-reaction-picker
+              role="toolbar"
+              aria-label="Message reactions"
+              className={`absolute bottom-full mb-1.5 ${
+                isOwn ? 'right-0' : 'left-0'
+              } z-30 flex items-center gap-1 rounded-full border border-black/10 bg-white px-2 py-1 shadow-lg`}
+            >
+              {GROUP_REACTION_EMOJIS.map((emoji) => {
+                const selected = myReaction === emoji
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => onToggleReaction(message.id, emoji)}
+                    aria-label={`React with ${emoji}`}
+                    aria-pressed={selected}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full text-lg leading-none transition-transform active:scale-90 ${
+                      selected
+                        ? 'bg-[#e7f8f0] ring-1 ring-[#128C7E]/50 scale-105'
+                        : 'hover:bg-gray-100 hover:scale-110'
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2.5">
             {canReply && !confirmingDelete && (
               <button
@@ -268,6 +319,28 @@ export default function GroupMessageBubble({
                   <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
                 </svg>
                 Reply
+              </button>
+            )}
+
+            {canReact && !confirmingDelete && (
+              <button
+                type="button"
+                data-reaction-trigger={message.id}
+                onClick={() => onTogglePicker(message.id)}
+                className={`inline-flex items-center text-[11px] font-medium transition-colors ${
+                  isPickerOpen ? 'text-wa-teal' : 'text-wa-muted hover:text-wa-teal'
+                }`}
+                aria-label="Add reaction"
+                aria-expanded={isPickerOpen}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M22 11v1a10 10 0 1 1-9-10" />
+                  <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+                  <line x1="9" y1="9" x2="9.01" y2="9" />
+                  <line x1="15" y1="9" x2="15.01" y2="9" />
+                  <path d="M16 5h6" />
+                  <path d="M19 2v6" />
+                </svg>
               </button>
             )}
 
@@ -327,6 +400,39 @@ export default function GroupMessageBubble({
 
           <span className="flex-none text-[10px] text-wa-muted">{formatTime(message.created_at)}</span>
         </div>
+
+        {/* Compact reaction pills (hidden when 0 reactions) */}
+        {reactionEntries.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {reactionEntries.map(([emoji, count]) => {
+              const isMine = myReaction === emoji
+              const pillClasses = `inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight transition-colors ${
+                isMine
+                  ? 'bg-[#e7f8f0] border-[#128C7E]/40 text-[#075E54]'
+                  : 'bg-white/85 border-black/10 text-wa-ink'
+              } ${canReact ? 'cursor-pointer hover:brightness-95 active:scale-95' : 'cursor-default'}`
+
+              return canReact ? (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => onToggleReaction(message.id, emoji)}
+                  aria-pressed={isMine}
+                  aria-label={`${emoji} ${count}${isMine ? ' (selected)' : ''}`}
+                  className={pillClasses}
+                >
+                  <span>{emoji}</span>
+                  <span className="tabular-nums">{count}</span>
+                </button>
+              ) : (
+                <span key={emoji} className={pillClasses}>
+                  <span>{emoji}</span>
+                  <span className="tabular-nums">{count}</span>
+                </span>
+              )
+            })}
+          </div>
+        )}
 
         {/* Admin-only quick moderation strip */}
         {showModControls && showModMenu && !confirmingDelete && (

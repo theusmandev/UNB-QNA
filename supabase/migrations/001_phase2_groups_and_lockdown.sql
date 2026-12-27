@@ -40,12 +40,12 @@ where lower(email) = lower('urdunovelbank04@gmail.com')
 on conflict (user_id) do update set email = excluded.email;
 
 -- Safety abort: prevent locking yourself out if admin_users is still empty
-do $$
+do $func$
 begin
   if not exists (select 1 from public.admin_users) then
     raise exception 'ABORTED: public.admin_users is empty. Replace YOUR_ADMIN_EMAIL@example.com at the top of this script with your existing Admin email in auth.users before running.';
   end if;
-end $$;
+end $func$;
 
 -- Authoritative admin check helper used across all RLS policies and RPCs
 create or replace function public.is_admin()
@@ -54,13 +54,13 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select exists (
     select 1
     from public.admin_users
     where user_id = auth.uid()
   );
-$$;
+$func$;
 
 grant execute on function public.is_admin() to anon, authenticated;
 
@@ -174,7 +174,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 begin
   if not public.is_admin() then
     raise exception 'Forbidden' using errcode = '42501';
@@ -189,7 +189,7 @@ begin
   where r.question_id = p_question_id
   group by r.reader_email;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_reader_stats_for_question(uuid) from public;
 grant execute on function public.get_reader_stats_for_question(uuid) to authenticated;
@@ -206,7 +206,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 declare
   v_result json;
 begin
@@ -290,7 +290,7 @@ begin
 
   return v_result;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_admin_overview_stats(text, text, text, text) from public;
 grant execute on function public.get_admin_overview_stats(text, text, text, text) to authenticated;
@@ -310,7 +310,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 begin
   if not public.is_admin() then
     raise exception 'Forbidden' using errcode = '42501';
@@ -330,7 +330,7 @@ begin
   where lower(r.reader_email) = lower(p_email)
   order by r.created_at asc;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_reader_history(text) from public;
 grant execute on function public.get_reader_history(text) to authenticated;
@@ -360,7 +360,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_clean text;
   v_compact text;
@@ -400,7 +400,7 @@ begin
 
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_validate_community_profile on public.community_profiles;
 create trigger tr_validate_community_profile
@@ -478,7 +478,7 @@ create index if not exists group_threads_sort_idx
 create or replace function public.enforce_max_pinned()
 returns trigger
 language plpgsql
-as $$
+as $func$
 declare
   pinned_count int;
 begin
@@ -496,7 +496,7 @@ begin
   end if;
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists enforce_max_pinned_group_threads on public.group_threads;
 create trigger enforce_max_pinned_group_threads
@@ -568,7 +568,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_is_admin boolean;
   v_slow_mode integer;
@@ -638,7 +638,7 @@ begin
 
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_before_insert_group_message on public.group_messages;
 create trigger tr_before_insert_group_message
@@ -652,7 +652,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_thread_id uuid;
   v_count integer;
@@ -713,7 +713,7 @@ begin
 
   return null;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_sync_group_thread_stats on public.group_messages;
 create trigger tr_sync_group_thread_stats
@@ -745,7 +745,7 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select
     p_reply_to_id is null
     or exists (
@@ -754,7 +754,7 @@ as $$
       where parent_msg.id = p_reply_to_id
         and parent_msg.thread_id = p_thread_id
     );
-$$;
+$func$;
 
 revoke all on function public.is_valid_group_reply(uuid, uuid) from public;
 grant execute on function public.is_valid_group_reply(uuid, uuid) to authenticated;
@@ -809,23 +809,23 @@ create policy "users can delete own messages and admin can delete any"
 -- REALTIME PUBLICATION (IDEMPOTENT)
 -- ============================================================================
 
-do $$
+do $func$
 begin
   alter publication supabase_realtime add table public.community_profiles;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;
 
-do $$
+do $func$
 begin
   alter publication supabase_realtime add table public.group_threads;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;
 
-do $$
+do $func$
 begin
   alter publication supabase_realtime add table public.group_messages;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;

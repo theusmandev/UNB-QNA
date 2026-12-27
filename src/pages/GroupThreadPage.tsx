@@ -12,7 +12,7 @@ import GroupNicknameModal from '../components/GroupNicknameModal'
 import type { CommunityProfile, GroupMessage, GroupThread } from '../types'
 
 const PAGE_SIZE = 40
-const MESSAGE_SELECT = 'id, thread_id, user_id, reply_to_id, has_reply_parent, body, is_admin_post, created_at'
+const MESSAGE_SELECT = 'id, thread_id, user_id, reply_to_id, has_reply_parent, body, is_admin_post, reaction_counts, created_at'
 const PROFILE_SELECT = 'user_id, nickname, avatar_color, is_banned, muted_until, created_at'
 
 function formatSlowMode(seconds: number): string {
@@ -92,6 +92,13 @@ export default function GroupThreadPage() {
   const isNearBottomRef = useRef(true)
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null)
   const [jumpNotice, setJumpNotice] = useState<string | null>(null)
+
+  const [myReactions, setMyReactions] = useState<Record<string, string>>({})
+  const myReactionsRef = useRef<Record<string, string>>({})
+  const fetchedReactionIdsRef = useRef<Set<string>>(new Set())
+  const lastReactionUserIdRef = useRef<string | null>(null)
+  const pendingReactionMsgsRef = useRef<Set<string>>(new Set())
+  const [activePickerMessageId, setActivePickerMessageId] = useState<string | null>(null)
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -192,6 +199,90 @@ export default function GroupThreadPage() {
     return () => clearInterval(timer)
   }, [cooldownSeconds])
 
+  // Close open emoji reaction picker on outside tap/click or Escape
+  useEffect(() => {
+    if (!activePickerMessageId) return
+
+    function handlePointerDown(e: PointerEvent) {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-reaction-picker]') || target?.closest('[data-reaction-trigger]')) {
+        return
+      }
+      setActivePickerMessageId(null)
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setActivePickerMessageId(null)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activePickerMessageId])
+
+  const fetchMyReactions = useCallback(async (userId: string, messageIds: string[]) => {
+    const uniqueIds = Array.from(new Set(messageIds.filter(Boolean)))
+    if (!userId || uniqueIds.length === 0) return
+
+    const { data, error } = await supabase
+      .from('group_message_reactions')
+      .select('message_id, emoji')
+      .eq('user_id', userId)
+      .in('message_id', uniqueIds)
+
+    if (error || !data) {
+      for (const id of uniqueIds) {
+        fetchedReactionIdsRef.current.delete(id)
+      }
+      return
+    }
+
+    if (lastReactionUserIdRef.current !== userId) return
+    setMyReactions((prev) => {
+      const next = { ...prev }
+      for (const row of data as { message_id: string; emoji: string }[]) {
+        next[row.message_id] = row.emoji
+      }
+      myReactionsRef.current = next
+      return next
+    })
+  }, [])
+
+  // Batch-fetch current user's reactions for loaded messages & clear on sign-out
+  useEffect(() => {
+    const uid = user?.id ?? null
+    if (!uid) {
+      lastReactionUserIdRef.current = null
+      fetchedReactionIdsRef.current.clear()
+      myReactionsRef.current = {}
+      setMyReactions({})
+      setActivePickerMessageId(null)
+      return
+    }
+
+    if (lastReactionUserIdRef.current !== uid) {
+      lastReactionUserIdRef.current = uid
+      fetchedReactionIdsRef.current.clear()
+      myReactionsRef.current = {}
+      setMyReactions({})
+    }
+
+    const missingIds = messages
+      .map((m) => m.id)
+      .filter((id) => !fetchedReactionIdsRef.current.has(id))
+
+    if (missingIds.length === 0) return
+    for (const id of missingIds) {
+      fetchedReactionIdsRef.current.add(id)
+    }
+    fetchMyReactions(uid, missingIds)
+  }, [user?.id, messages, fetchMyReactions])
+
   const ensureProfiles = useCallback(async (userIds: string[]) => {
     const missing = Array.from(new Set(userIds.filter((id) => id && !profilesRef.current[id])))
     if (missing.length === 0) return
@@ -250,6 +341,10 @@ export default function GroupThreadPage() {
     setUnreadCount(0)
     setReplyTo(null)
     setSendError(null)
+    setActivePickerMessageId(null)
+    fetchedReactionIdsRef.current.clear()
+    myReactionsRef.current = {}
+    setMyReactions({})
     quotedParentsRef.current = {}
     setQuotedParentsById({})
 
@@ -333,6 +428,10 @@ export default function GroupThreadPage() {
 
           if (!didAppend) return
 
+          if (Object.keys(incoming.reaction_counts ?? {}).length === 0) {
+            fetchedReactionIdsRef.current.add(incoming.id)
+          }
+
           markGroupSeen(threadSlug, incoming.created_at)
 
           if (isNearBottomRef.current || incoming.user_id === user?.id) {
@@ -346,6 +445,27 @@ export default function GroupThreadPage() {
           if (incoming.reply_to_id) {
             await ensureMissingQuotedParents([incoming], [...messagesRef.current, incoming])
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'group_messages',
+          filter: `thread_id=eq.${threadId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Partial<GroupMessage> | null
+          if (!updated?.id) return
+
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === updated.id
+                ? { ...m, reaction_counts: updated.reaction_counts ?? {} }
+                : m
+            )
+          )
         }
       )
       .on(
@@ -365,6 +485,14 @@ export default function GroupThreadPage() {
               .filter((m) => m.id !== deletedId)
               .map((m) => (m.reply_to_id === deletedId ? { ...m, reply_to_id: null } : m))
           )
+
+          if (myReactionsRef.current[deletedId]) {
+            const nextMy = { ...myReactionsRef.current }
+            delete nextMy[deletedId]
+            myReactionsRef.current = nextMy
+            setMyReactions(nextMy)
+          }
+          setActivePickerMessageId((curr) => (curr === deletedId ? null : curr))
 
           if (quotedParentsRef.current[deletedId]) {
             const nextParents = { ...quotedParentsRef.current }
@@ -526,6 +654,7 @@ export default function GroupThreadPage() {
     }
 
     const inserted = data as GroupMessage
+    fetchedReactionIdsRef.current.add(inserted.id)
     setDraft('')
     setReplyTo(null)
     if (textareaRef.current) {
@@ -553,6 +682,13 @@ export default function GroupThreadPage() {
         .filter((m) => m.id !== messageId)
         .map((m) => (m.reply_to_id === messageId ? { ...m, reply_to_id: null } : m))
     )
+    if (myReactionsRef.current[messageId]) {
+      const nextMy = { ...myReactionsRef.current }
+      delete nextMy[messageId]
+      myReactionsRef.current = nextMy
+      setMyReactions(nextMy)
+    }
+    setActivePickerMessageId((curr) => (curr === messageId ? null : curr))
     if (quotedParentsRef.current[messageId]) {
       const nextParents = { ...quotedParentsRef.current }
       delete nextParents[messageId]
@@ -560,6 +696,89 @@ export default function GroupThreadPage() {
       setQuotedParentsById(nextParents)
     }
     setReplyTo((curr) => (curr?.id === messageId ? null : curr))
+  }
+
+  async function handleToggleReaction(messageId: string, emoji: string) {
+    if (!thread || !user?.id || !profile || isBanned || isMuted || (thread.is_locked && !isAdmin)) return
+    if (pendingReactionMsgsRef.current.has(messageId)) return
+
+    const prevEmoji = myReactionsRef.current[messageId]
+    const isRemoving = prevEmoji === emoji
+
+    pendingReactionMsgsRef.current.add(messageId)
+    setActivePickerMessageId(null)
+
+    const applyDelta = (
+      counts: Record<string, number> | undefined,
+      addEmoji?: string,
+      removeEmoji?: string
+    ) => {
+      const next: Record<string, number> = { ...(counts ?? {}) }
+      if (removeEmoji) {
+        const dec = (next[removeEmoji] ?? 0) - 1
+        if (dec <= 0) delete next[removeEmoji]
+        else next[removeEmoji] = dec
+      }
+      if (addEmoji) {
+        next[addEmoji] = (next[addEmoji] ?? 0) + 1
+      }
+      return next
+    }
+
+    const nextMy = { ...myReactionsRef.current }
+    if (isRemoving) {
+      delete nextMy[messageId]
+    } else {
+      nextMy[messageId] = emoji
+    }
+    myReactionsRef.current = nextMy
+    setMyReactions(nextMy)
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? { ...m, reaction_counts: applyDelta(m.reaction_counts, isRemoving ? undefined : emoji, prevEmoji) }
+          : m
+      )
+    )
+
+    try {
+      const { error } = isRemoving
+        ? await supabase
+            .from('group_message_reactions')
+            .delete()
+            .eq('message_id', messageId)
+            .eq('user_id', user.id)
+        : await supabase
+            .from('group_message_reactions')
+            .upsert(
+              { message_id: messageId, user_id: user.id, emoji },
+              { onConflict: 'message_id,user_id' }
+            )
+
+      if (error) {
+        const rollbackMy = { ...myReactionsRef.current }
+        if (prevEmoji) rollbackMy[messageId] = prevEmoji
+        else delete rollbackMy[messageId]
+        myReactionsRef.current = rollbackMy
+        setMyReactions(rollbackMy)
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? { ...m, reaction_counts: applyDelta(m.reaction_counts, prevEmoji, isRemoving ? undefined : emoji) }
+              : m
+          )
+        )
+
+        if (error.code === '42501' || error.message?.toLowerCase().includes('row-level security')) {
+          await refreshProfile()
+        }
+        setSendError('Could not update reaction. Please try again.')
+      }
+    } finally {
+      pendingReactionMsgsRef.current.delete(messageId)
+    }
   }
 
   async function updateUserModeration(
@@ -834,9 +1053,16 @@ export default function GroupThreadPage() {
                       replyTarget={parentMsg}
                       replyTargetProfile={parentProfile}
                       canReply={canParticipate}
+                      canReact={canParticipate}
                       canDelete={canDelete}
                       showModControls={Boolean(isAdmin && !msg.is_admin_post)}
                       isHighlighted={highlightedMsgId === msg.id}
+                      myReaction={myReactions[msg.id]}
+                      isPickerOpen={activePickerMessageId === msg.id}
+                      onTogglePicker={(id) =>
+                        setActivePickerMessageId((curr) => (curr === id ? null : id))
+                      }
+                      onToggleReaction={handleToggleReaction}
                       onReply={(target) => {
                         setReplyTo(target)
                         textareaRef.current?.focus({ preventScroll: true })

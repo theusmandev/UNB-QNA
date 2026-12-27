@@ -73,13 +73,13 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select exists (
     select 1
     from public.admin_users
     where user_id = auth.uid()
   );
-$$;
+$func$;
 
 grant execute on function public.is_admin() to anon, authenticated;
 
@@ -190,14 +190,14 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select r.message, r.reply_text, r.replied_at, r.reader_name
   from public.responses r
   join public.questions q on q.id = r.question_id
   where q.slug = p_slug
     and r.reply_text is not null
   order by r.replied_at asc;
-$$;
+$func$;
 
 grant execute on function public.get_public_feed(text) to anon, authenticated;
 
@@ -207,12 +207,12 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select count(*)::integer
   from public.responses r
   join public.questions q on q.id = r.question_id
   where q.slug = p_slug;
-$$;
+$func$;
 
 grant execute on function public.get_response_count(text) to anon, authenticated;
 
@@ -237,7 +237,7 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select
     q.slug,
     q.question_text,
@@ -255,7 +255,7 @@ as $$
   order by q.is_pinned desc, q.pinned_at desc nulls last, q.created_at desc
   limit p_limit
   offset p_offset;
-$$;
+$func$;
 
 grant execute on function public.get_active_questions_with_counts(int, int) to anon, authenticated;
 
@@ -266,7 +266,7 @@ grant execute on function public.get_active_questions_with_counts(int, int) to a
 create or replace function public.enforce_max_pinned()
 returns trigger
 language plpgsql
-as $$
+as $func$
 declare
   pinned_count int;
 begin
@@ -284,7 +284,7 @@ begin
   end if;
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists enforce_max_pinned_questions on public.questions;
 create trigger enforce_max_pinned_questions
@@ -297,7 +297,7 @@ returns trigger
 language plpgsql
 security definer -- Crucial: allows anon visitors to query existing responses internally
 set search_path = public -- Security best practice for SECURITY DEFINER
-as $$
+as $func$
 declare
   existing_name text;
 begin
@@ -319,7 +319,7 @@ begin
 
   return NEW;
 end;
-$$;
+$func$;
 
 -- 2. Attach the trigger to the responses table
 drop trigger if exists tr_lock_reader_name on public.responses;
@@ -405,7 +405,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   existing_id uuid;
 begin
@@ -420,7 +420,7 @@ begin
     values (p_update_id, p_visitor_id, p_reaction);
   end if;
 end;
-$$;
+$func$;
 grant execute on function public.toggle_update_reaction(uuid, uuid, text) to anon, authenticated;
 
 -- RPC: Get updates with reaction counts (Returns JSON aggregated reaction counts)
@@ -443,7 +443,7 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select
     u.id,
     u.title,
@@ -467,7 +467,7 @@ as $$
   order by u.is_pinned desc, u.pinned_at desc nulls last, u.created_at desc
   limit p_limit
   offset p_offset;
-$$;
+$func$;
 grant execute on function public.get_updates_with_reactions(int, int) to anon, authenticated;
 
 -- Add new tables to Realtime
@@ -535,7 +535,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   existing_id uuid;
 begin
@@ -550,7 +550,7 @@ begin
     values (p_response_id, p_visitor_id, p_reaction);
   end if;
 end;
-$$;
+$func$;
 grant execute on function public.toggle_response_reaction(uuid, uuid, text) to anon, authenticated;
 
 drop function if exists public.get_public_feed(text);
@@ -567,7 +567,7 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select
     r.id,
     r.message,
@@ -591,7 +591,7 @@ as $$
   where q.slug = p_slug
     and r.reply_text is not null
   order by r.replied_at asc;
-$$;
+$func$;
 
 grant execute on function public.get_public_feed(text) to anon, authenticated;
 
@@ -612,7 +612,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 begin
   if not public.is_admin() then
     raise exception 'Forbidden' using errcode = '42501';
@@ -627,7 +627,7 @@ begin
   where r.question_id = p_question_id
   group by r.reader_email;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_reader_stats_for_question(uuid) from public;
 grant execute on function public.get_reader_stats_for_question(uuid) to authenticated;
@@ -653,7 +653,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 declare
   v_result json;
 begin
@@ -737,7 +737,7 @@ begin
 
   return v_result;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_admin_overview_stats(text, text, text, text) from public;
 grant execute on function public.get_admin_overview_stats(text, text, text, text) to authenticated;
@@ -763,7 +763,7 @@ language plpgsql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
 begin
   if not public.is_admin() then
     raise exception 'Forbidden' using errcode = '42501';
@@ -783,7 +783,7 @@ begin
   where lower(r.reader_email) = lower(p_email)
   order by r.created_at asc;
 end;
-$$;
+$func$;
 
 revoke all on function public.get_reader_history(text) from public;
 grant execute on function public.get_reader_history(text) to authenticated;
@@ -836,7 +836,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_clean text;
   v_compact text;
@@ -874,7 +874,7 @@ begin
 
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_validate_community_profile on public.community_profiles;
 create trigger tr_validate_community_profile
@@ -987,8 +987,12 @@ create table if not exists public.group_messages (
   has_reply_parent boolean not null default false,
   body             text not null check (char_length(btrim(body)) between 1 and 2000),
   is_admin_post    boolean not null default false,
+  reaction_counts  jsonb not null default '{}'::jsonb,
   created_at       timestamptz not null default now()
 );
+
+alter table public.group_messages
+  add column if not exists reaction_counts jsonb not null default '{}'::jsonb;
 
 create index if not exists group_messages_thread_cursor_idx
   on public.group_messages (thread_id, created_at desc, id desc);
@@ -1006,7 +1010,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_is_admin boolean;
   v_slow_mode integer;
@@ -1072,7 +1076,7 @@ begin
 
   return NEW;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_before_insert_group_message on public.group_messages;
 create trigger tr_before_insert_group_message
@@ -1085,7 +1089,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $func$
 declare
   v_thread_id uuid;
   v_count integer;
@@ -1145,7 +1149,7 @@ begin
 
   return null;
 end;
-$$;
+$func$;
 
 drop trigger if exists tr_sync_group_thread_stats on public.group_messages;
 create trigger tr_sync_group_thread_stats
@@ -1177,7 +1181,7 @@ language sql
 security definer
 set search_path = public
 stable
-as $$
+as $func$
   select
     p_reply_to_id is null
     or exists (
@@ -1186,7 +1190,7 @@ as $$
       where parent_msg.id = p_reply_to_id
         and parent_msg.thread_id = p_thread_id
     );
-$$;
+$func$;
 
 revoke all on function public.is_valid_group_reply(uuid, uuid) from public;
 grant execute on function public.is_valid_group_reply(uuid, uuid) to authenticated;
@@ -1236,23 +1240,167 @@ create policy "users can delete own messages and admin can delete any"
     )
   );
 
-do $$
+create table if not exists public.group_message_reactions (
+  id         uuid primary key default gen_random_uuid(),
+  message_id uuid not null references public.group_messages(id) on delete cascade,
+  user_id    uuid not null references public.community_profiles(user_id) on delete cascade,
+  emoji      text not null check (emoji in ('❤️', '👍', '😂', '😮', '👏')),
+  created_at timestamptz not null default now(),
+  unique (message_id, user_id)
+);
+
+create index if not exists group_message_reactions_message_id_idx
+  on public.group_message_reactions (message_id);
+
+create index if not exists group_message_reactions_user_msg_idx
+  on public.group_message_reactions (user_id, message_id);
+
+create or replace function public.can_react_to_group_message(p_message_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $func$
+  select
+    auth.uid() is not null
+    and exists (
+      select 1
+      from public.community_profiles p
+      where p.user_id = auth.uid()
+        and p.is_banned = false
+        and (p.muted_until is null or p.muted_until <= now())
+    )
+    and exists (
+      select 1
+      from public.group_messages m
+      join public.group_threads t on t.id = m.thread_id
+      where m.id = p_message_id
+        and (t.is_active = true or public.is_admin())
+        and (t.is_locked = false or public.is_admin())
+    );
+$func$;
+
+revoke all on function public.can_react_to_group_message(uuid) from public;
+grant execute on function public.can_react_to_group_message(uuid) to authenticated;
+
+create or replace function public.sync_group_message_reaction_counts()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $func$
+declare
+  v_target_ids uuid[];
+  v_msg_id uuid;
+  v_counts jsonb;
+begin
+  if TG_OP = 'UPDATE' then
+    if OLD.emoji = NEW.emoji and OLD.message_id = NEW.message_id then
+      return null;
+    end if;
+    if OLD.message_id is distinct from NEW.message_id then
+      v_target_ids := array[OLD.message_id, NEW.message_id];
+    else
+      v_target_ids := array[NEW.message_id];
+    end if;
+  elsif TG_OP = 'DELETE' then
+    v_target_ids := array[OLD.message_id];
+  else
+    v_target_ids := array[NEW.message_id];
+  end if;
+
+  foreach v_msg_id in array v_target_ids loop
+    if not exists (select 1 from public.group_messages where id = v_msg_id) then
+      continue;
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('reaction:' || v_msg_id::text));
+
+    select coalesce(jsonb_object_agg(r.emoji, r.cnt), '{}'::jsonb)
+    into v_counts
+    from (
+      select emoji, count(*)::int as cnt
+      from public.group_message_reactions
+      where message_id = v_msg_id
+      group by emoji
+    ) r;
+
+    update public.group_messages
+    set reaction_counts = coalesce(v_counts, '{}'::jsonb)
+    where id = v_msg_id;
+  end loop;
+
+  return null;
+end;
+$func$;
+
+drop trigger if exists tr_sync_group_message_reaction_counts on public.group_message_reactions;
+create trigger tr_sync_group_message_reaction_counts
+  after insert or update or delete on public.group_message_reactions
+  for each row
+  execute function public.sync_group_message_reaction_counts();
+
+alter table public.group_message_reactions enable row level security;
+
+drop policy if exists "users can view own group message reactions" on public.group_message_reactions;
+create policy "users can view own group message reactions"
+  on public.group_message_reactions
+  for select
+  to authenticated
+  using (auth.uid() = user_id or public.is_admin());
+
+drop policy if exists "readers can add group message reactions" on public.group_message_reactions;
+create policy "readers can add group message reactions"
+  on public.group_message_reactions
+  for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and public.can_react_to_group_message(message_id)
+  );
+
+drop policy if exists "readers can switch own group message reactions" on public.group_message_reactions;
+create policy "readers can switch own group message reactions"
+  on public.group_message_reactions
+  for update
+  to authenticated
+  using (
+    auth.uid() = user_id
+    and public.can_react_to_group_message(message_id)
+  )
+  with check (
+    auth.uid() = user_id
+    and public.can_react_to_group_message(message_id)
+  );
+
+drop policy if exists "readers can remove own group message reactions" on public.group_message_reactions;
+create policy "readers can remove own group message reactions"
+  on public.group_message_reactions
+  for delete
+  to authenticated
+  using (
+    auth.uid() = user_id
+    and public.can_react_to_group_message(message_id)
+  );
+
+do $func$
 begin
   alter publication supabase_realtime add table public.community_profiles;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;
 
-do $$
+do $func$
 begin
   alter publication supabase_realtime add table public.group_threads;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;
 
-do $$
+do $func$
 begin
   alter publication supabase_realtime add table public.group_messages;
 exception
   when duplicate_object then null;
-end $$;
+end $func$;
