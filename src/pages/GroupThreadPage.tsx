@@ -100,7 +100,10 @@ export default function GroupThreadPage() {
   const fetchedReactionIdsRef = useRef<Set<string>>(new Set())
   const lastReactionUserIdRef = useRef<string | null>(null)
   const pendingReactionMsgsRef = useRef<Set<string>>(new Set())
-  const [activePickerMessageId, setActivePickerMessageId] = useState<string | null>(null)
+  const [activeReactionPopover, setActiveReactionPopover] = useState<{
+    messageId: string
+    mode: 'picker' | 'breakdown'
+  } | null>(null)
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -202,21 +205,25 @@ export default function GroupThreadPage() {
     return () => clearInterval(timer)
   }, [cooldownSeconds])
 
-  // Close open emoji reaction picker on outside tap/click or Escape
+  // Close open reaction picker or breakdown popover on outside tap/click or Escape
   useEffect(() => {
-    if (!activePickerMessageId) return
+    if (!activeReactionPopover) return
 
     function handlePointerDown(e: PointerEvent) {
       const target = e.target as HTMLElement | null
-      if (target?.closest('[data-reaction-picker]') || target?.closest('[data-reaction-trigger]')) {
+      if (
+        target?.closest('[data-reaction-picker]') ||
+        target?.closest('[data-reaction-breakdown]') ||
+        target?.closest('[data-reaction-trigger]')
+      ) {
         return
       }
-      setActivePickerMessageId(null)
+      setActiveReactionPopover(null)
     }
 
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        setActivePickerMessageId(null)
+        setActiveReactionPopover(null)
       }
     }
 
@@ -226,7 +233,7 @@ export default function GroupThreadPage() {
       document.removeEventListener('pointerdown', handlePointerDown)
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [activePickerMessageId])
+  }, [activeReactionPopover])
 
   const fetchMyReactions = useCallback(async (userId: string, messageIds: string[]) => {
     const uniqueIds = Array.from(new Set(messageIds.filter(Boolean)))
@@ -264,7 +271,7 @@ export default function GroupThreadPage() {
       fetchedReactionIdsRef.current.clear()
       myReactionsRef.current = {}
       setMyReactions({})
-      setActivePickerMessageId(null)
+      setActiveReactionPopover((curr) => (curr?.mode === 'picker' ? null : curr))
       return
     }
 
@@ -344,7 +351,7 @@ export default function GroupThreadPage() {
     setUnreadCount(0)
     setReplyTo(null)
     setSendError(null)
-    setActivePickerMessageId(null)
+    setActiveReactionPopover(null)
     fetchedReactionIdsRef.current.clear()
     myReactionsRef.current = {}
     setMyReactions({})
@@ -495,7 +502,7 @@ export default function GroupThreadPage() {
             myReactionsRef.current = nextMy
             setMyReactions(nextMy)
           }
-          setActivePickerMessageId((curr) => (curr === deletedId ? null : curr))
+          setActiveReactionPopover((curr) => (curr?.messageId === deletedId ? null : curr))
 
           if (quotedParentsRef.current[deletedId]) {
             const nextParents = { ...quotedParentsRef.current }
@@ -691,7 +698,7 @@ export default function GroupThreadPage() {
       myReactionsRef.current = nextMy
       setMyReactions(nextMy)
     }
-    setActivePickerMessageId((curr) => (curr === messageId ? null : curr))
+    setActiveReactionPopover((curr) => (curr?.messageId === messageId ? null : curr))
     if (quotedParentsRef.current[messageId]) {
       const nextParents = { ...quotedParentsRef.current }
       delete nextParents[messageId]
@@ -709,7 +716,7 @@ export default function GroupThreadPage() {
     const isRemoving = prevEmoji === emoji
 
     pendingReactionMsgsRef.current.add(messageId)
-    setActivePickerMessageId(null)
+    setActiveReactionPopover(null)
 
     const applyDelta = (
       counts: Record<string, number> | undefined,
@@ -1090,9 +1097,27 @@ export default function GroupThreadPage() {
                       showModControls={Boolean(isAdmin && !msg.is_admin_post)}
                       isHighlighted={highlightedMsgId === msg.id}
                       myReaction={myReactions[msg.id]}
-                      isPickerOpen={activePickerMessageId === msg.id}
+                      isPickerOpen={
+                        activeReactionPopover?.messageId === msg.id &&
+                        activeReactionPopover.mode === 'picker'
+                      }
+                      isBreakdownOpen={
+                        activeReactionPopover?.messageId === msg.id &&
+                        activeReactionPopover.mode === 'breakdown'
+                      }
                       onTogglePicker={(id) =>
-                        setActivePickerMessageId((curr) => (curr === id ? null : id))
+                        setActiveReactionPopover((curr) =>
+                          curr?.messageId === id && curr.mode === 'picker'
+                            ? null
+                            : { messageId: id, mode: 'picker' }
+                        )
+                      }
+                      onToggleBreakdown={(id) =>
+                        setActiveReactionPopover((curr) =>
+                          curr?.messageId === id && curr.mode === 'breakdown'
+                            ? null
+                            : { messageId: id, mode: 'breakdown' }
+                        )
                       }
                       onToggleReaction={handleToggleReaction}
                       onReply={(target) => {

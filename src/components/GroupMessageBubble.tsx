@@ -24,7 +24,9 @@ interface GroupMessageBubbleProps {
   isHighlighted?: boolean
   myReaction?: string
   isPickerOpen: boolean
+  isBreakdownOpen: boolean
   onTogglePicker: (messageId: string) => void
+  onToggleBreakdown: (messageId: string) => void
   onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: GroupMessage) => void
   onDelete: (messageId: string) => Promise<void> | void
@@ -55,7 +57,9 @@ export default function GroupMessageBubble({
   isHighlighted = false,
   myReaction,
   isPickerOpen,
+  isBreakdownOpen,
   onTogglePicker,
+  onToggleBreakdown,
   onToggleReaction,
   onReply,
   onDelete,
@@ -83,7 +87,7 @@ export default function GroupMessageBubble({
   const shouldTruncate = isLong && !isExpanded
   const displayText = shouldTruncate ? message.body.slice(0, CHARACTER_LIMIT) + '...' : message.body
 
-  const reactionEntries = Object.entries(message.reaction_counts ?? {})
+  const sortedEntries = Object.entries(message.reaction_counts ?? {})
     .filter(([, count]) => typeof count === 'number' && count > 0)
     .sort(([emojiA, countA], [emojiB, countB]) => {
       if (countB !== countA) return countB - countA
@@ -91,6 +95,8 @@ export default function GroupMessageBubble({
       const idxB = GROUP_REACTION_EMOJIS.indexOf(emojiB as (typeof GROUP_REACTION_EMOJIS)[number])
       return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB)
     })
+  const totalCount = sortedEntries.reduce((sum, [, count]) => sum + count, 0)
+  const hasReactions = totalCount > 0
 
   // Signature Admin bubble accent derived strictly from server-set is_admin_post
   let bubbleColor = isOwn ? 'bg-wa-outgoing' : 'bg-wa-incoming'
@@ -146,15 +152,16 @@ export default function GroupMessageBubble({
   }
 
   return (
-    <div className={`flex w-full ${isOwn ? 'justify-end' : 'justify-start'} px-3 py-1`}>
-      <div
-        className={[
-          'relative min-w-0 max-w-[84%] sm:max-w-[70%] rounded-lg px-3 py-2 shadow-bubble',
-          bubbleColor,
-          isOwn ? 'bubble-tail-out' : 'bubble-tail-in',
-          isHighlighted ? 'ring-2 ring-wa-teal ring-offset-1 transition-all duration-300' : '',
-        ].join(' ')}
-      >
+    <div className={`flex w-full ${isOwn ? 'justify-end' : 'justify-start'} px-3 py-1 ${hasReactions ? 'mb-2.5' : ''}`}>
+      <div className={`flex flex-col min-w-0 max-w-[84%] sm:max-w-[70%] ${isOwn ? 'items-end' : 'items-start'}`}>
+        <div
+          className={[
+            'relative w-full min-w-0 rounded-lg px-3 py-2 shadow-bubble',
+            bubbleColor,
+            isOwn ? 'bubble-tail-out' : 'bubble-tail-in',
+            isHighlighted ? 'ring-2 ring-wa-teal ring-offset-1 transition-all duration-300' : '',
+          ].join(' ')}
+        >
         {/* Sender header: shown on all incoming bubbles and all verified Admin posts */}
         {(!isOwn || message.is_admin_post) && (
           <div className="mb-1 flex flex-wrap items-center gap-1.5">
@@ -401,39 +408,6 @@ export default function GroupMessageBubble({
           <span className="flex-none text-[10px] text-wa-muted">{formatTime(message.created_at)}</span>
         </div>
 
-        {/* Compact reaction pills (hidden when 0 reactions) */}
-        {reactionEntries.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            {reactionEntries.map(([emoji, count]) => {
-              const isMine = myReaction === emoji
-              const pillClasses = `inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight transition-colors ${
-                isMine
-                  ? 'bg-[#e7f8f0] border-[#128C7E]/40 text-[#075E54]'
-                  : 'bg-white/85 border-black/10 text-wa-ink'
-              } ${canReact ? 'cursor-pointer hover:brightness-95 active:scale-95' : 'cursor-default'}`
-
-              return canReact ? (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => onToggleReaction(message.id, emoji)}
-                  aria-pressed={isMine}
-                  aria-label={`${emoji} ${count}${isMine ? ' (selected)' : ''}`}
-                  className={pillClasses}
-                >
-                  <span>{emoji}</span>
-                  <span className="tabular-nums">{count}</span>
-                </button>
-              ) : (
-                <span key={emoji} className={pillClasses}>
-                  <span>{emoji}</span>
-                  <span className="tabular-nums">{count}</span>
-                </span>
-              )
-            })}
-          </div>
-        )}
-
         {/* Admin-only quick moderation strip */}
         {showModControls && showModMenu && !confirmingDelete && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/5 pt-2 text-[11px]">
@@ -502,6 +476,79 @@ export default function GroupMessageBubble({
                   </button>
                 )}
               </>
+            )}
+          </div>
+        )}
+        </div>
+
+        {/* Floating WhatsApp-style combined reaction pill beneath/overlapping bubble bottom edge */}
+        {hasReactions && (
+          <div
+            className={`relative -mt-2.5 ${isBreakdownOpen ? 'z-30' : 'z-10'} ${
+              isOwn ? 'self-end me-2.5' : 'self-start ms-2.5'
+            }`}
+          >
+            <button
+              type="button"
+              data-reaction-trigger={message.id}
+              onClick={() => onToggleBreakdown(message.id)}
+              aria-expanded={isBreakdownOpen}
+              aria-label={`Reactions: ${sortedEntries.map(([e, c]) => `${e} ${c}`).join(', ')}`}
+              className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-none shadow-sm transition hover:brightness-95 active:scale-95 ${
+                myReaction
+                  ? 'border-[#128C7E]/45 bg-[#f2fbf7] text-[#075E54]'
+                  : 'border-black/10 bg-white text-wa-ink'
+              }`}
+            >
+              <span className="flex items-center -space-x-0.5">
+                {sortedEntries.slice(0, 5).map(([emoji]) => (
+                  <span key={emoji} className="leading-none">
+                    {emoji}
+                  </span>
+                ))}
+              </span>
+              {totalCount > 1 && (
+                <span className="text-[11px] font-medium tabular-nums">{totalCount}</span>
+              )}
+            </button>
+
+            {isBreakdownOpen && (
+              <div
+                data-reaction-breakdown
+                role="dialog"
+                aria-label="Reaction breakdown"
+                className={`absolute bottom-full mb-1.5 ${
+                  isOwn ? 'right-0' : 'left-0'
+                } z-30 flex w-max max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1 rounded-full border border-black/10 bg-white px-2 py-1 shadow-lg`}
+              >
+                {sortedEntries.map(([emoji, count]) => {
+                  const isMine = myReaction === emoji
+                  const itemClasses = `inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] font-medium leading-none transition-colors ${
+                    isMine
+                      ? 'border-[#128C7E]/45 bg-[#e7f8f0] text-[#075E54]'
+                      : 'border-black/5 bg-gray-50 text-wa-ink'
+                  } ${canReact ? 'cursor-pointer hover:brightness-95 active:scale-95' : 'cursor-default'}`
+
+                  return canReact ? (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => onToggleReaction(message.id, emoji)}
+                      aria-pressed={isMine}
+                      aria-label={`${emoji} ${count}${isMine ? ' (tap to remove)' : ' (tap to react)'}`}
+                      className={itemClasses}
+                    >
+                      <span>{emoji}</span>
+                      <span className="text-[11px] tabular-nums">{count}</span>
+                    </button>
+                  ) : (
+                    <span key={emoji} className={itemClasses}>
+                      <span>{emoji}</span>
+                      <span className="text-[11px] tabular-nums">{count}</span>
+                    </span>
+                  )
+                })}
+              </div>
             )}
           </div>
         )}
