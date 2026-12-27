@@ -323,18 +323,20 @@ export default function Home() {
       href="https://whatsapp.com/channel/0029VaurdEY0wajrnyeAl50Y"
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border-2 border-white bg-[#25D366] px-2.5 py-1 text-[12px] font-extrabold leading-none tracking-tight text-[#042f24] shadow-[0_2px_0_rgba(4,47,36,0.55)] -rotate-2 transition-all duration-150 hover:rotate-0 hover:brightness-105 active:translate-y-[1px] active:shadow-none motion-reduce:transform-none sm:px-3 sm:py-1.5 sm:text-[13px]"
+      className="group inline-flex items-center gap-1.5 rounded-full shrink-0 whitespace-nowrap bg-white hover:bg-[#f2fbf7] text-[#075E54] py-1 ps-1 pe-2.5 sm:pe-3 shadow-sm ring-1 ring-black/10 hover:shadow-md active:scale-[0.98] transition-all duration-150 motion-reduce:transform-none"
       aria-label="Open Urdu Novel Bank WhatsApp Channel"
       title="Open WhatsApp Channel"
     >
-      <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
-        <path d="M12.04 2C6.51 2 2 6.51 2 12.04c0 1.77.46 3.5 1.34 5.02L2 22l5.08-1.33a10.02 10.02 0 0 0 4.96 1.3h.01c5.53 0 10.03-4.5 10.03-10.03C22.08 6.51 17.57 2 12.04 2zm5.83 14.21c-.25.7-1.44 1.34-2 1.42-.51.08-1.15.11-1.85-.11-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.27-5.06-4.47-.15-.2-1.21-1.61-1.21-3.07 0-1.46.76-2.18 1.03-2.48.27-.3.59-.37.79-.37.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.85 2.07.92 2.22.08.15.13.33.02.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.54-.15.15-.31.31-.13.61.18.3.8 1.31 1.71 2.13 1.18 1.05 2.17 1.37 2.47 1.52.3.15.48.13.66-.08.18-.2.76-.89.96-1.19.2-.3.4-.25.68-.15.28.1 1.76.83 2.06.98.3.15.5.23.58.35.08.13.08.73-.17 1.43z" />
-      </svg>
-      <span>
+      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#25D366]">
+        <svg className="h-3.5 w-3.5 text-white" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
+          <path d="M12.04 2C6.51 2 2 6.51 2 12.04c0 1.77.46 3.5 1.34 5.02L2 22l5.08-1.33a10.02 10.02 0 0 0 4.96 1.3h.01c5.53 0 10.03-4.5 10.03-10.03C22.08 6.51 17.57 2 12.04 2zm5.83 14.21c-.25.7-1.44 1.34-2 1.42-.51.08-1.15.11-1.85-.11-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.27-5.06-4.47-.15-.2-1.21-1.61-1.21-3.07 0-1.46.76-2.18 1.03-2.48.27-.3.59-.37.79-.37.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.85 2.07.92 2.22.08.15.13.33.02.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.54-.15.15-.31.31-.13.61.18.3.8 1.31 1.71 2.13 1.18 1.05 2.17 1.37 2.47 1.52.3.15.48.13.66-.08.18-.2.76-.89.96-1.19.2-.3.4-.25.68-.15.28.1 1.76.83 2.06.98.3.15.5.23.58.35.08.13.08.73-.17 1.43z" />
+        </svg>
+      </span>
+      <span className="text-[12px] sm:text-[13px] font-bold tracking-tight leading-none text-[#075E54]">
         <span className="hidden sm:inline">WhatsApp </span>Channel
       </span>
       <svg
-        className="h-3.5 w-3.5 shrink-0"
+        className="h-3.5 w-3.5 shrink-0 text-[#128C7E] transition-transform duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px]"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
