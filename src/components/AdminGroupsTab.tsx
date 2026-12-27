@@ -95,7 +95,7 @@ function ThreadFormModal({ editingThread, onClose, onSaved }: ThreadFormModalPro
     }
 
     const clampedSlowMode = Math.max(0, Math.min(3600, Math.floor(Number(slowModeSeconds) || 0)))
-    const cleanDesc = description.trim() || null
+    const cleanDesc = description.replace(/\r\n?/g, '\n').trim() || null
     const cleanEmoji = iconEmoji.trim() || null
 
     if (isEdit && editingThread) {
@@ -223,7 +223,7 @@ function ThreadFormModal({ editingThread, onClose, onSaved }: ThreadFormModalPro
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               dir="auto"
-              rows={2}
+              rows={4}
               placeholder="Topic intro or discussion guidelines..."
               className="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm text-wa-ink outline-none focus:border-wa-teal"
             />
@@ -1047,6 +1047,7 @@ export default function AdminGroupsTab() {
                               className="rounded-lg border border-black/10 bg-white px-2 py-1 text-xs font-medium text-wa-ink outline-none focus:border-wa-teal"
                             >
                               <option value="">Mute…</option>
+                              <option value="5">5 min</option>
                               <option value="15">15 min</option>
                               <option value="60">1 hour</option>
                               <option value="1440">24 hours</option>

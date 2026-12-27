@@ -737,6 +737,28 @@ create policy "public can view messages in active threads"
     )
   );
 
+-- Helper for group_messages INSERT policy: validates reply_to_id belongs to the
+-- same thread without triggering RLS recursion on public.group_messages.
+create or replace function public.is_valid_group_reply(p_thread_id uuid, p_reply_to_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select
+    p_reply_to_id is null
+    or exists (
+      select 1
+      from public.group_messages parent_msg
+      where parent_msg.id = p_reply_to_id
+        and parent_msg.thread_id = p_thread_id
+    );
+$$;
+
+revoke all on function public.is_valid_group_reply(uuid, uuid) from public;
+grant execute on function public.is_valid_group_reply(uuid, uuid) to authenticated;
+
 drop policy if exists "readers can post messages in open threads" on public.group_messages;
 create policy "readers can post messages in open threads"
   on public.group_messages
@@ -760,12 +782,7 @@ create policy "readers can post messages in open threads"
     )
     and (
       reply_to_id is null
-      or exists (
-        select 1
-        from public.group_messages parent_msg
-        where parent_msg.id = reply_to_id
-          and parent_msg.thread_id = group_messages.thread_id
-      )
+      or public.is_valid_group_reply(thread_id, reply_to_id)
     )
   );
 
@@ -791,6 +808,13 @@ create policy "users can delete own messages and admin can delete any"
 -- ============================================================================
 -- REALTIME PUBLICATION (IDEMPOTENT)
 -- ============================================================================
+
+do $$
+begin
+  alter publication supabase_realtime add table public.community_profiles;
+exception
+  when duplicate_object then null;
+end $$;
 
 do $$
 begin

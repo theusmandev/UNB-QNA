@@ -60,9 +60,9 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
       >
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-wa-ink">Choose your public pen name</h2>
+            <h2 className="text-base font-semibold text-wa-ink">Choose your Display Name</h2>
             <p className="mt-1 text-xs leading-relaxed text-wa-muted">
-              Set a one-time nickname to participate in group discussions.
+              Set a one-time display name to participate in group discussions.
             </p>
           </div>
           <button
@@ -95,14 +95,14 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
               style={{ color: avatarColor, unicodeBidi: 'plaintext' }}
               className={`truncate text-xs font-semibold ${previewUrdu ? 'urdu-text' : ''} ${previewRtl ? 'text-right' : 'text-left'}`}
             >
-              {cleanedPreview || 'Your Nickname'}
+              {cleanedPreview || 'Your Display Name'}
             </p>
             <p className="text-[10px] text-wa-muted">Preview in group chat · One-time setup</p>
           </div>
         </div>
 
         <label className="mt-4 block text-xs font-medium text-wa-muted">
-          Display Name / Pen Name (2–24 chars)
+          Display Name (2–24 chars)
         </label>
         <input
           type="text"
@@ -113,7 +113,7 @@ export default function GroupNicknameModal({ onCreate, onCancel, onSignOut }: Gr
           }}
           dir="auto"
           style={{ unicodeBidi: 'plaintext' }}
-          placeholder="e.g. QalamDost or کتاب دوست"
+          placeholder="e.g. Ali, Hina, or NovelLover"
           maxLength={24}
           autoFocus
           className="mt-1 w-full rounded-lg border border-black/15 px-3 py-2.5 text-[0.95rem] text-wa-ink outline-none focus:border-wa-teal"

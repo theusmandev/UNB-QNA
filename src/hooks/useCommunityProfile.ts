@@ -72,14 +72,64 @@ export function useCommunityProfile() {
     fetchProfile(user.id)
   }, [authLoading, user?.id, fetchProfile])
 
+  // Live profile sync (Mute, Unmute, Ban, Unban, Rename, Delete) for the signed-in user
+  useEffect(() => {
+    if (authLoading || !user?.id) return
+    const userId = user.id
+
+    const channel = supabase
+      .channel(`community-profile-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'community_profiles',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Partial<CommunityProfile> | null
+          if (!updated || updated.user_id !== userId) return
+          setProfile((prev) => (prev ? { ...prev, ...updated } : (updated as CommunityProfile)))
+          setNowTick(Date.now())
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'community_profiles',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const deletedUserId = (payload.old as { user_id?: string } | null)?.user_id
+          if (deletedUserId && deletedUserId !== userId) return
+          setProfile(null)
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [authLoading, user?.id])
+
   // Auto-clear mute state once muted_until passes while the user stays in a thread
   useEffect(() => {
     if (!profile?.muted_until) return
-    const msLeft = new Date(profile.muted_until).getTime() - Date.now()
-    if (msLeft <= 0) return
+    const targetMs = new Date(profile.muted_until).getTime()
+    if (Number.isNaN(targetMs)) return
+    const msLeft = targetMs - Date.now()
+    if (msLeft <= 0) {
+      if (nowTick < targetMs) {
+        setNowTick(Date.now())
+      }
+      return
+    }
     const timer = setTimeout(() => setNowTick(Date.now()), Math.min(msLeft + 250, 2147483647))
     return () => clearTimeout(timer)
-  }, [profile?.muted_until])
+  }, [profile?.muted_until, nowTick])
 
   const refreshProfile = useCallback(async () => {
     if (!user?.id) return null

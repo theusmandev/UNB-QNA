@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { isRtlFirst, isUrdu } from '../lib/isUrdu'
+import { linkify } from '../lib/linkify'
 import { formatSimpleDate } from '../lib/date'
 import { markGroupSeen } from '../lib/groupStorage'
 import { useCommunityProfile } from '../hooks/useCommunityProfile'
@@ -93,13 +94,74 @@ export default function GroupThreadPage() {
   const [jumpNotice, setJumpNotice] = useState<string | null>(null)
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   const pendingScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
   const pendingInitialScrollRef = useRef(false)
   const pendingBottomScrollRef = useRef(false)
+
+  const [viewportStyle, setViewportStyle] = useState<{ height: string; top: string } | undefined>(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return undefined
+    return {
+      height: `${window.visualViewport.height}px`,
+      top: `${window.visualViewport.offsetTop}px`,
+    }
+  })
+
+  // Lock page shell to visualViewport so mobile virtual keyboards never push header or hide compose bar
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const vv = window.visualViewport
+
+    const resetWindowScroll = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0)
+      }
+    }
+
+    if (!vv) {
+      window.addEventListener('scroll', resetWindowScroll, { passive: true })
+      return () => window.removeEventListener('scroll', resetWindowScroll)
+    }
+
+    let prevHeight = vv.height
+
+    const syncViewport = () => {
+      resetWindowScroll()
+      const nextHeight = vv.height
+      const nextTop = vv.offsetTop
+      const heightStr = `${nextHeight}px`
+      const topStr = `${nextTop}px`
+
+      setViewportStyle((prev) =>
+        prev && prev.height === heightStr && prev.top === topStr
+          ? prev
+          : { height: heightStr, top: topStr }
+      )
+
+      if (nextHeight < prevHeight && isNearBottomRef.current) {
+        requestAnimationFrame(() => {
+          const el = scrollContainerRef.current
+          if (el && isNearBottomRef.current) {
+            el.scrollTop = el.scrollHeight
+          }
+        })
+      }
+      prevHeight = nextHeight
+    }
+
+    syncViewport()
+    vv.addEventListener('resize', syncViewport)
+    vv.addEventListener('scroll', syncViewport)
+    window.addEventListener('scroll', resetWindowScroll, { passive: true })
+
+    return () => {
+      vv.removeEventListener('resize', syncViewport)
+      vv.removeEventListener('scroll', syncViewport)
+      window.removeEventListener('scroll', resetWindowScroll)
+    }
+  }, [])
 
   // Keep user's own profile in cache so their own messages show nickname immediately
   useEffect(() => {
@@ -356,7 +418,7 @@ export default function GroupThreadPage() {
 
     if (pendingBottomScrollRef.current) {
       pendingBottomScrollRef.current = false
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     }
   }, [messages])
 
@@ -527,8 +589,8 @@ export default function GroupThreadPage() {
     await updateUserModeration(targetUserId, { muted_until: until })
   }
 
-  async function handleBanUser(targetUserId: string) {
-    await updateUserModeration(targetUserId, { is_banned: true })
+  async function handleBanUser(targetUserId: string, shouldBan = true) {
+    await updateUserModeration(targetUserId, { is_banned: shouldBan })
   }
 
   function handleDraftChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
@@ -552,7 +614,10 @@ export default function GroupThreadPage() {
 
   if (thread === undefined) {
     return (
-      <div className="flex h-[100dvh] items-center justify-center bg-wa-bg text-sm text-wa-muted">
+      <div
+        className="fixed inset-0 flex items-center justify-center overflow-hidden bg-wa-bg text-sm text-wa-muted"
+        style={viewportStyle}
+      >
         Loading discussion…
       </div>
     )
@@ -560,7 +625,10 @@ export default function GroupThreadPage() {
 
   if (thread === null) {
     return (
-      <div className="flex h-[100dvh] flex-col items-center justify-center gap-4 bg-wa-bg px-6 text-center">
+      <div
+        className="fixed inset-0 flex flex-col items-center justify-center gap-4 overflow-hidden bg-wa-bg px-6 text-center"
+        style={viewportStyle}
+      >
         <div>
           <p className="mb-1 text-lg font-semibold text-wa-ink">Group thread not available</p>
           <p className="text-sm text-wa-muted">This discussion may have been closed or removed.</p>
@@ -580,6 +648,18 @@ export default function GroupThreadPage() {
   )
   const messagesById = new Map(messages.map((m) => [m.id, m]))
   const showScrollFab = !isNearBottom || unreadCount > 0
+
+  const headerSubtitleParts = [
+    `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`,
+  ]
+  if (thread.is_locked) headerSubtitleParts.push('Locked')
+  if (thread.slow_mode_seconds > 0) headerSubtitleParts.push(formatSlowMode(thread.slow_mode_seconds))
+  const headerSubtitle = headerSubtitleParts.join(' · ')
+
+  const threadDesc = thread.description ?? ''
+  const descIsMultiLineOrLong = threadDesc.includes('\n') || threadDesc.length > 80
+  const descRtl = isRtlFirst(threadDesc)
+  const descUrdu = isUrdu(threadDesc)
 
   const profileMenuButton = user ? (
     <div className="relative flex-none">
@@ -648,51 +728,56 @@ export default function GroupThreadPage() {
   ) : null
 
   return (
-    <div className="flex flex-col" style={{ height: '100dvh' }}>
-      <Header
-        title={thread.title}
-        subtitle={thread.description || `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`}
-        icon={thread.icon_emoji || '💬'}
-        showBack
-        backTo="/?tab=groups"
-        right={profileMenuButton}
-      />
+    <div
+      className="fixed inset-0 flex flex-col overflow-hidden bg-wa-bg"
+      style={viewportStyle}
+    >
+      {/* Top: Header + status strip */}
+      <div className="shrink-0">
+        <Header
+          title={thread.title}
+          subtitle={headerSubtitle}
+          icon={thread.icon_emoji || '💬'}
+          showBack
+          backTo="/?tab=groups"
+          right={profileMenuButton}
+        />
 
-      {/* Non-truncated status strip for Slow-mode / Locked pills */}
-      {(thread.is_locked || thread.slow_mode_seconds > 0) && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-black/10 bg-[#064E46] px-3 py-1.5 text-[11px] text-white/90">
-          {thread.is_locked && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
-              🔒 Locked
-            </span>
-          )}
-          {thread.slow_mode_seconds > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
-              🕒 {formatSlowMode(thread.slow_mode_seconds)}
-            </span>
-          )}
-        </div>
-      )}
+        {/* Non-truncated status strip for Slow-mode / Locked pills */}
+        {(thread.is_locked || thread.slow_mode_seconds > 0) && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-black/10 bg-[#064E46] px-3 py-1.5 text-[11px] text-white/90">
+            {thread.is_locked && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
+                🔒 Locked
+              </span>
+            )}
+            {thread.slow_mode_seconds > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-medium">
+                🕒 {formatSlowMode(thread.slow_mode_seconds)}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
 
-      {/* Scrollable chat canvas */}
+      {/* Middle: Scrollable chat canvas (only this container scrolls) */}
       <div className="relative flex flex-1 flex-col min-h-0">
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
-          className="chat-wallpaper flex-1 overflow-y-auto py-3"
+          className="chat-wallpaper flex-1 min-h-0 overflow-y-auto overscroll-contain py-3"
         >
-          {/* Thread intro card */}
+          {/* Thread intro / guidelines card */}
           {thread.description && (
             <div className="mx-auto mb-3 max-w-xl px-3">
-              <div className="rounded-lg bg-[#FCF3D7] px-3 py-2 text-center shadow-bubble">
+              <div className="rounded-lg bg-[#FCF3D7] px-3.5 py-2.5 shadow-bubble">
                 <p
-                  dir="auto"
-                  style={{ unicodeBidi: 'plaintext' }}
-                  className={`text-xs leading-relaxed text-wa-ink ${
-                    isUrdu(thread.description) ? 'font-nastaliq leading-[1.9] text-sm' : ''
-                  }`}
+                  dir={descRtl ? 'rtl' : 'ltr'}
+                  className={`update-body whitespace-pre-line break-words text-wa-ink ${
+                    descIsMultiLineOrLong ? 'text-start' : 'text-center'
+                  } ${descUrdu ? 'font-nastaliq text-sm leading-[1.9]' : 'text-xs leading-relaxed'}`}
                 >
-                  {thread.description}
+                  {linkify(thread.description)}
                 </p>
               </div>
             </div>
@@ -754,7 +839,7 @@ export default function GroupThreadPage() {
                       isHighlighted={highlightedMsgId === msg.id}
                       onReply={(target) => {
                         setReplyTo(target)
-                        textareaRef.current?.focus()
+                        textareaRef.current?.focus({ preventScroll: true })
                       }}
                       onDelete={handleDeleteMessage}
                       onMuteUser={handleMuteUser}
@@ -765,7 +850,6 @@ export default function GroupThreadPage() {
                 )
               })
             )}
-            <div ref={bottomRef} />
           </div>
         </div>
 
@@ -776,12 +860,13 @@ export default function GroupThreadPage() {
           </div>
         )}
 
-        {/* Scroll-to-bottom FAB — sits inside flex-1 container so it never overlaps bottom compose/reply controls */}
+        {/* Scroll-to-bottom FAB — anchored inside the locked shell's middle flex-1 region above the bottom compose bar */}
         {showScrollFab && messages.length > 0 && (
           <button
             type="button"
             onClick={() => {
-              bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+              const el = scrollContainerRef.current
+              el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
               setUnreadCount(0)
             }}
             aria-label="Scroll to latest messages"
@@ -799,7 +884,8 @@ export default function GroupThreadPage() {
         )}
       </div>
 
-      {/* Bottom interaction stack */}
+      {/* Bottom: Reply preview bar + compose input / status bar */}
+      <div className="shrink-0">
       {thread.is_locked && !isAdmin ? (
         <div className="border-t border-black/5 bg-[#F0F0F0] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs font-medium text-wa-muted">
           🔒 This discussion is closed by an admin.
@@ -942,7 +1028,10 @@ export default function GroupThreadPage() {
               onChange={handleDraftChange}
               onFocus={() => {
                 if (isNearBottomRef.current) {
-                  setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 150)
+                  setTimeout(() => {
+                    const el = scrollContainerRef.current
+                    el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+                  }, 150)
                 }
               }}
               dir="auto"
@@ -974,6 +1063,7 @@ export default function GroupThreadPage() {
           </div>
         </div>
       )}
+      </div>
 
       {showNicknameModal && user && !profile && (
         <GroupNicknameModal

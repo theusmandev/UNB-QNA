@@ -147,7 +147,8 @@ export default function GroupsTab() {
       <ul className="divide-y divide-black/5 bg-white">
         {threads.map((thread) => {
           const unread = isGroupUnread(thread, lastSeenMap)
-          const previewText = thread.last_message_preview || thread.description || 'Tap to join discussion'
+          const fallbackDesc = thread.description?.replace(/\s+/g, ' ').trim()
+          const previewText = thread.last_message_preview || fallbackDesc || 'Tap to join discussion'
           const titleUrdu = isUrdu(thread.title)
           const titleRtl = isRtlFirst(thread.title)
           const previewUrdu = isUrdu(previewText)

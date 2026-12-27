@@ -3,6 +3,13 @@ import { isRtlFirst, isUrdu } from '../lib/isUrdu'
 import { linkify } from '../lib/linkify'
 import type { CommunityProfile, GroupMessage } from '../types'
 
+const MUTE_PRESETS = [
+  { label: 'Mute 5m', minutes: 5 },
+  { label: 'Mute 15m', minutes: 15 },
+  { label: 'Mute 1h', minutes: 60 },
+  { label: 'Mute 24h', minutes: 1440 },
+] as const
+
 interface GroupMessageBubbleProps {
   message: GroupMessage
   profile?: CommunityProfile
@@ -16,7 +23,7 @@ interface GroupMessageBubbleProps {
   onReply: (message: GroupMessage) => void
   onDelete: (messageId: string) => Promise<void> | void
   onMuteUser?: (userId: string, minutes: number) => Promise<void> | void
-  onBanUser?: (userId: string) => Promise<void> | void
+  onBanUser?: (userId: string, shouldBan: boolean) => Promise<void> | void
   onJumpToMessage: (messageId: string) => void
 }
 
@@ -99,8 +106,19 @@ export default function GroupMessageBubble({
     if (!onBanUser || modBusy) return
     setModBusy(true)
     try {
-      await onBanUser(message.user_id)
+      await onBanUser(message.user_id, true)
       setConfirmingBan(false)
+      setShowModMenu(false)
+    } finally {
+      setModBusy(false)
+    }
+  }
+
+  async function handleUnban() {
+    if (!onBanUser || modBusy) return
+    setModBusy(true)
+    try {
+      await onBanUser(message.user_id, false)
       setShowModMenu(false)
     } finally {
       setModBusy(false)
@@ -340,37 +358,39 @@ export default function GroupMessageBubble({
                     type="button"
                     disabled={modBusy}
                     onClick={() => handleMute(0)}
-                    className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    className="whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
                   >
                     Unmute
                   </button>
                 ) : (
-                  <>
+                  MUTE_PRESETS.map((preset) => (
                     <button
+                      key={preset.minutes}
                       type="button"
                       disabled={modBusy}
-                      onClick={() => handleMute(60)}
-                      className="rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
+                      onClick={() => handleMute(preset.minutes)}
+                      className="whitespace-nowrap rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
                     >
-                      Mute 1h
+                      {preset.label}
                     </button>
-                    <button
-                      type="button"
-                      disabled={modBusy}
-                      onClick={() => handleMute(1440)}
-                      className="rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
-                    >
-                      Mute 24h
-                    </button>
-                  </>
+                  ))
                 )}
 
-                {!isSenderBanned && (
+                {isSenderBanned ? (
+                  <button
+                    type="button"
+                    disabled={modBusy}
+                    onClick={handleUnban}
+                    className="whitespace-nowrap rounded border border-black/10 bg-gray-50 px-2 py-0.5 font-medium text-wa-ink hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Unban
+                  </button>
+                ) : (
                   <button
                     type="button"
                     disabled={modBusy}
                     onClick={() => setConfirmingBan(true)}
-                    className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    className="whitespace-nowrap rounded border border-red-200 bg-red-50 px-2 py-0.5 font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
                   >
                     Ban User
                   </button>
