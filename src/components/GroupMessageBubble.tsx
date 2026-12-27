@@ -156,7 +156,8 @@ export default function GroupMessageBubble({
       <div className={`flex flex-col min-w-0 max-w-[84%] sm:max-w-[70%] ${isOwn ? 'items-end' : 'items-start'}`}>
         <div
           className={[
-            'relative w-full min-w-0 rounded-lg px-3 py-2 shadow-bubble',
+            'relative w-full min-w-0 rounded-lg px-3 pt-2 shadow-bubble',
+            hasReactions ? 'pb-3' : 'pb-2',
             bubbleColor,
             isOwn ? 'bubble-tail-out' : 'bubble-tail-in',
             isHighlighted ? 'ring-2 ring-wa-teal ring-offset-1 transition-all duration-300' : '',
@@ -484,7 +485,7 @@ export default function GroupMessageBubble({
         {/* Floating WhatsApp-style combined reaction pill beneath/overlapping bubble bottom edge */}
         {hasReactions && (
           <div
-            className={`relative -mt-2.5 ${isBreakdownOpen ? 'z-30' : 'z-10'} ${
+            className={`relative -mt-2 ${isBreakdownOpen ? 'z-30' : 'z-10'} ${
               isOwn ? 'self-end me-2.5' : 'self-start ms-2.5'
             }`}
           >
