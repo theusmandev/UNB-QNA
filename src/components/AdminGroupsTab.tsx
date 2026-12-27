@@ -5,6 +5,7 @@ import { formatSimpleDate } from '../lib/date'
 import { isRtlFirst, isUrdu } from '../lib/isUrdu'
 import { slugify } from '../lib/slug'
 import { useAuth } from '../hooks/useAuth'
+import { useLiveGroupViewers } from '../hooks/useLiveGroupViewers'
 import type { CommunityProfile, GroupThread } from '../types'
 
 type SubTab = 'threads' | 'members'
@@ -338,6 +339,7 @@ function ThreadFormModal({ editingThread, onClose, onSaved }: ThreadFormModalPro
 
 export default function AdminGroupsTab() {
   const { user } = useAuth()
+  const { countsByThreadId, totalLive } = useLiveGroupViewers(true)
   const [subTab, setSubTab] = useState<SubTab>('threads')
 
   // Threads state
@@ -627,16 +629,30 @@ export default function AdminGroupsTab() {
               <h2 className="text-sm font-semibold text-wa-ink">Group Discussion Threads</h2>
               <p className="text-xs text-wa-muted">Create, lock, pin, or moderate community chat rooms.</p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingThread(null)
-                setShowThreadModal(true)
-              }}
-              className="rounded-lg bg-wa-teal px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-700"
-            >
-              + New Thread
-            </button>
+            <div className="flex items-center gap-2">
+              {totalLive > 0 && (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-full bg-green-50 px-3 py-1 text-xs font-medium text-green-700 border border-green-200 shadow-sm"
+                  title={`${totalLive} reading now across all groups`}
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
+                  </span>
+                  <span>{totalLive} reading now</span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingThread(null)
+                  setShowThreadModal(true)
+                }}
+                className="rounded-lg bg-wa-teal px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-700"
+              >
+                + New Thread
+              </button>
+            </div>
           </div>
 
           {threadActionError && (
@@ -716,6 +732,18 @@ export default function AdminGroupsTab() {
                     >
                       {t.is_active ? 'Active' : 'Hidden'}
                     </span>
+                    {(countsByThreadId[t.id] ?? 0) > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[10px] font-medium text-green-700 border border-green-200"
+                        title={`${countsByThreadId[t.id]} reading now`}
+                      >
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-500"></span>
+                        </span>
+                        👁️ {countsByThreadId[t.id]}
+                      </span>
+                    )}
                   </div>
                 </div>
 

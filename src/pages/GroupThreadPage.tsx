@@ -6,6 +6,7 @@ import { linkify } from '../lib/linkify'
 import { formatSimpleDate } from '../lib/date'
 import { markGroupSeen } from '../lib/groupStorage'
 import { useCommunityProfile } from '../hooks/useCommunityProfile'
+import { getGroupPresenceVisitorKey, useLiveGroupViewers } from '../hooks/useLiveGroupViewers'
 import Header from '../components/Header'
 import GroupMessageBubble from '../components/GroupMessageBubble'
 import GroupNicknameModal from '../components/GroupNicknameModal'
@@ -614,6 +615,63 @@ export default function GroupThreadPage() {
     }
   }, [thread?.id, thread?.slug, user?.id, ensureProfiles, ensureMissingQuotedParents])
 
+  // Admin-only passive observer for live reader counts in the header (never calls .track())
+  const { countsByThreadId } = useLiveGroupViewers(!authLoading && isAdmin && Boolean(thread?.id))
+  const liveReaderCount = thread?.id ? (countsByThreadId[thread.id] ?? 0) : 0
+
+  // Non-admin reader presence tracking on 'presence-groups' (send-only; no presence listener)
+  useEffect(() => {
+    if (authLoading || isAdmin || !thread?.id) return
+    const threadId = thread.id
+
+    let cancelled = false
+    let activeChannel: ReturnType<typeof supabase.channel> | null = null
+    let subscribed = false
+
+    async function setupPresence() {
+      const stale = supabase
+        .getChannels()
+        .filter((ch) => ch.topic === 'realtime:presence-groups')
+      for (const ch of stale) {
+        await supabase.removeChannel(ch)
+      }
+      if (cancelled) return
+
+      const channel = supabase.channel('presence-groups', {
+        config: { presence: { key: getGroupPresenceVisitorKey() } },
+      })
+      activeChannel = channel
+
+      channel.subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          if (cancelled) return
+          subscribed = true
+          try {
+            await channel.track({ threadId })
+          } catch {
+            // Ignore transient track failures if unmounted/disconnected mid-join
+          }
+        }
+      })
+    }
+
+    void setupPresence()
+
+    return () => {
+      cancelled = true
+      if (activeChannel) {
+        if (subscribed) {
+          try {
+            void activeChannel.untrack().catch(() => {})
+          } catch {
+            // Ignore if channel was not yet joined
+          }
+        }
+        void supabase.removeChannel(activeChannel)
+      }
+    }
+  }, [authLoading, isAdmin, thread?.id])
+
   // Synchronize scroll position before paint for initial load, prepended older pages, & live incoming messages
   useLayoutEffect(() => {
     const el = scrollContainerRef.current
@@ -964,6 +1022,25 @@ export default function GroupThreadPage() {
   if (thread.is_locked) headerSubtitleParts.push('Locked')
   if (thread.slow_mode_seconds > 0) headerSubtitleParts.push(formatSlowMode(thread.slow_mode_seconds))
   const headerSubtitle = headerSubtitleParts.join(' · ')
+  const headerSubtitleNode =
+    isAdmin && liveReaderCount > 0 ? (
+      <span
+        className="flex items-center gap-1.5 min-w-0"
+        title={`${liveReaderCount} reading now (admin only)`}
+      >
+        <span className="truncate">{headerSubtitle}</span>
+        <span aria-hidden="true" className="shrink-0">·</span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-emerald-200">
+          <span className="relative flex h-1.5 w-1.5">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-300 opacity-75" />
+            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          </span>
+          <span>{liveReaderCount} reading</span>
+        </span>
+      </span>
+    ) : (
+      headerSubtitle
+    )
 
   const threadDesc = thread.description ?? ''
   const descIsMultiLineOrLong = threadDesc.includes('\n') || threadDesc.length > 80
@@ -1074,7 +1151,7 @@ export default function GroupThreadPage() {
       <div className="shrink-0">
         <Header
           title={thread.title}
-          subtitle={headerSubtitle}
+          subtitle={headerSubtitleNode}
           icon={thread.icon_emoji || '💬'}
           showBack
           backTo="/?tab=groups"
